@@ -1,93 +1,122 @@
-# easycode
+# EasyCode
 
-个人学习项目：从零实现的一个集成式 Agent Harness（学习版 S15），基于 **DeepSeek + OpenAI SDK（Chat Completions 协议）**。
+EasyCode 是一个用 Python 编写的终端编程助手（Coding Agent Harness）。你可以让它在项目里找代码，沿着调用链追问，再切换到可写模式修改文件、补充测试。退出终端后，可以回到同一个工作区继续对话。
 
-目标是把编码 Agent 运行时的各个核心机制亲手搭一遍，理解「prompt → model → tool calls → results → prompt」这个循环之外，任务板、多 Agent 协作、上下文管理这些工程问题是怎么解决的。
+<p align="center">
+  <img src="tui/receipt.png" width="640" alt="EasyCode 代码茶铺插画，展示从提问到读取 README、回答启动方式的过程">
+</p>
 
-```
-scheduled work ----+                    +---- team events
-                   v                    v
-+---------------------------------------------------+
-| Agent loop                                        |
-| prompt -> model -> tool calls -> results -> prompt |
-+-------------------------+-------------------------+
-                          |
-      +-------------------+-------------------+
-      |                   |                   |
-      v                   v                   v
-built-in tools      persistent teams      MCP tools
-```
+EasyCode 用 **Textual** 展示问答、工具回执和审批窗口，通过 **OpenAI Python SDK** 调用 **DeepSeek**。它默认只读，工具参数由 **Pydantic** 校验。每次运行本地 pytest 前，你都能看到将要执行的命令和工作目录。
 
-## 学到的东西 / 已实现的机制
+## 快速开始
 
-- **Agent Loop**：工具分发、Hooks 拦截、输出截断恢复、定时/后台/团队事件注入
-- **工具系统**：bash / 文件读写编辑 / glob / todo，Schema 与 handler 分离注册
-- **任务板**：JSON 文件持久化、依赖图（防环）、跨线程/跨进程文件锁、认领与归属
-- **多 Agent 协作**：队友独立线程与 Agent Loop、JSONL 信箱消息总线、计划审批 / 关闭协议、空闲自动认领任务
-- **Git Worktree**：任务绑定独立工作目录，创建/移除都做失败保护
-- **上下文压缩**：三层策略——工具结果预算 → 截断旧消息 → 模型摘要交接，另有超长报错后的应急压缩
-- **错误恢复**：429/529 指数退避重试、备用模型降级
-- **记忆**：长期记忆的提取、关键词检索、索引重建
-- **Skills / MCP / Cron**：技能目录扫描按需加载、MCP 工具发现与权限策略、5 字段 cron 调度与持久化
+以下命令以 Windows、PowerShell 7.1+ 和 Python 3.10 为例。请在交互式终端运行，例如 PyCharm 的 **Terminal**。普通 Run 输出窗口可能无法正确重绘界面。
 
-## 目录结构
-
-```
-easycode/
-├── code.py            # 入口：CLI 交互
-├── agent/             # 核心层
-│   ├── config.py      #   .env 加载、模型客户端、全局常量
-│   ├── llm.py         #   OpenAI 协议封装（tool_calls / role=tool）
-│   ├── loop.py        #   主 Agent Loop 与异步事件循环
-│   ├── prompt.py      #   动态系统提示词
-│   ├── memory.py      #   长期记忆
-│   ├── skills.py      #   技能扫描与加载
-│   ├── compaction.py  #   上下文压缩
-│   ├── recovery.py    #   重试与降级
-│   ├── hooks.py       #   权限校验 / 日志 Hooks
-│   ├── subagent.py    #   子 Agent
-│   └── console.py     #   控制台输入输出
-├── tools/             # 工具层
-│   ├── basic.py       #   文件 / Shell 基础工具
-│   ├── tasks.py       #   任务板
-│   ├── worktree.py    #   Git Worktree
-│   ├── background.py  #   后台任务
-│   ├── cron.py        #   定时任务
-│   ├── mcp.py         #   MCP（内置 mock 服务）
-│   └── registry.py    #   工具注册表与工具池合并
-└── team/              # 协作层
-    ├── bus.py         #   消息总线
-    ├── protocol.py    #   审批 / 关闭协议
-    ├── teammate.py    #   队友线程
-    └── lead.py        #   Lead 管理工具
+```powershell
+git clone https://github.com/Liu567MAY/easycode.git
+cd easycode
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-## 运行
+已有虚拟环境时可以跳过创建步骤。想先离线验证项目，可以直接运行测试，无需 API Key。
 
-需要 Python 3.10+。
-
-```bash
-pip install openai pyyaml
-
-# 配置密钥（.env 已被 gitignore，不会入库）
-cp .env.example .env
-# 编辑 .env，填入 DEEPSEEK_API_KEY
-
-python code.py
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
 ```
 
-输入任务回车发送，`q` 退出。bash 工具执行前会询问确认。
+### 启动对话
 
-`.env` 支持三项配置：
+在当前终端设置环境变量，输入密钥时字符会被遮挡。已经设置 `DEEPSEEK_API_KEY` 时，直接运行第二行即可。
 
-| 变量 | 说明 | 默认 |
+```powershell
+$env:DEEPSEEK_API_KEY = Read-Host "DeepSeek API Key" -MaskInput
+.\.venv\Scripts\python.exe main.py
+```
+
+默认工作区为启动目录。要让 EasyCode 操作另一个项目，请指定它的根目录。
+
+```powershell
+.\.venv\Scripts\python.exe main.py --workspace "D:\demo"
+```
+
+> 提交任务会调用 DeepSeek API 并消耗额度。模型可能收到工作区路径、读取的文件内容、测试输出以及当前会话的历史。请只在允许发送这些内容的项目中使用。
+
+## 在 EasyCode 自己的仓库试一次
+
+从仓库根目录启动，保持默认的只读模式，依次输入这两个问题。
+
+> 从 main.py 开始，找出我按下回车后，用户消息经过哪些函数才会发给 DeepSeek。请给出文件路径。
+
+> 沿着刚才的调用链，解释第二轮对话为什么不会重复保存第一轮的消息。
+
+想试试写入时，在空闲状态按 **Tab** 切换到可写模式，再提交下面的任务。
+
+> 先检查 tests/test_session.py，再补一个测试，验证会话标题只取首条消息的前 40 个字符。完成后请求运行 pytest。
+
+可写模式会直接修改文件。建议先保存手头的工作，完成后用 `git diff` 检查改动。测试审批窗口默认选中「拒绝」，按 **Tab** 选中「允许一次」后按 **Enter**，或按 **Esc** 拒绝这次操作。
+
+## 工具与权限
+
+| 模式 | 可用工具 | 行为 |
 | --- | --- | --- |
-| `DEEPSEEK_API_KEY` | API 密钥（必填） | 无 |
-| `DEEPSEEK_BASE_URL` | 接口地址 | `https://api.deepseek.com` |
-| `DEEPSEEK_MODEL` | 模型名 | `deepseek-v4-flash` |
+| 只读 | `list_dir`、`find_files`、`search_text`、`read_file` | 在工作区内列目录、查找、搜索和读取文件 |
+| 可写 | 额外启用 `edit_file`、`write_file` | 直接替换唯一匹配的文本或新建文件，新建时拒绝覆盖已有文件 |
+| 可写且本次已批准 | `run_tests` | 在工作区运行预设的 pytest 命令，模型不能指定命令、参数或工作目录 |
 
-## 说明
+文件工具使用相对路径，拒绝越界路径、链接和受保护的文件。运行 pytest 会执行项目代码，请只在可信工作区批准。运行中不能切换读写模式或会话。
 
-- 学习用途，MCP 部分是进程内 mock 实现，用于理解工具发现与权限策略的流程
-- 运行时数据（`.tasks/`、`.memory/`、`.mailboxes/` 等）均在本地生成且已 gitignore
-- 密钥只存本地 `.env`，仓库中不含任何真实凭据
+## 会话与快捷键
+
+首次提交自动创建会话，顶部显示会话编号。重启后，在原工作区输入 `/sessions`，再用列表里的编号恢复对话，例如 `/resume sess-123456abcdef`。这两个命令在本地执行，不调用模型。
+
+| 操作 | 作用 |
+| --- | --- |
+| **Enter** | 提交任务，在当前会话继续提问 |
+| **Tab** 或点击模式标签 | 空闲时切换读写模式，保留草稿 |
+| **Ctrl+K** | 新建会话并清空草稿，原会话仍可恢复 |
+| **Ctrl+R** | 清屏，保留草稿和当前对话上下文 |
+| **PgUp / PgDn** | 翻阅问答或审批预览 |
+| **Esc** | 拒绝当前审批，模型会收到拒绝结果 |
+| **Ctrl+C** | 取消整轮任务，等待请求、工具和进程收尾 |
+| **Ctrl+Q** | 退出终端界面 |
+
+**取消不会撤销已完成的写入。** 等待模型时，EasyCode 会取消本地请求并关闭客户端，服务端仍可能继续推理或计费。已启动的 pytest 主进程会被终止并回收。
+
+### 本地保存了什么
+
+每个会话绑定工作区绝对路径，数据以**明文**保存在 `~/.easycode/sessions/<会话编号>/`。文件中可能含有源码和测试输出，请妥善保管。
+
+- `meta.json` 保存标题、工作区、状态、时间和历次 `run_id`。
+- `thread.jsonl` 每次运行追加一行，保存运行编号、状态和本轮新增的消息。工具结果的 `tool_call_id` 对应原始调用的 `id`，系统提示词只在请求模型时加入。
+
+恢复时，只把成功且工具调用完整配对的轮次发给模型。失败和取消的记录留在本地，已执行的工具不会重放，过去的审批也不会复用。对话变长时，可以按 **Ctrl+K** 开始新的会话。
+
+## 从源码看一次对话
+
+```text
+TUI → SessionManager.send_message() → AgentRunner.run() → agent_loop()
+                                              │               ├── DeepSeek
+                                              │               └── ToolRegistry
+                                              └── SessionStore
+```
+
+| 入口 | 关注点 |
+| --- | --- |
+| [main.py](main.py) · [tui/app.py](tui/app.py) | 组装组件，处理键盘输入、工具回执、审批和取消 |
+| [SessionManager](coding_agent/session/manager.py) · [SessionStore](coding_agent/session/store.py) | 切换会话、校验工作区归属、读写历史 |
+| [AgentRunner](coding_agent/runner.py) | 为本轮创建工具注册表，加载历史，结束后仅保存增量 |
+| [Agent Loop](agent_core/loop.py) · [工具分派](agent_core/tools/invocation.py) | 按顺序执行工具，把结果和调用编号交还模型 |
+| [DeepSeek 适配层](llm/deepseek.py) · [内置工具](coding_agent/tools/builtin/) | 查看模型请求格式和各个工具的具体实现 |
+
+TUI、Runner 和 Loop 共用一个事件循环，同一时间只接受一个任务。当前模型配置为 `deepseek-flash`，单次请求超时 45 秒，每次任务最多执行 40 轮工具调用。
+
+### 验证真实模型调用
+
+设置好密钥后，可以单独运行只读的 [CLI 联调入口](cli.py)。此步骤会消耗 API 额度。
+
+```powershell
+.\.venv\Scripts\python.exe cli.py
+```
+
+CLI 会在临时工作区写入一份带随机标记的 README，要求模型调用 `read_file`，然后核对回答中是否包含标记。它不写入 TUI 会话。排查问题时，可用终端显示的 `run_id` 在 `logs/harness.log` 中定位本次运行。

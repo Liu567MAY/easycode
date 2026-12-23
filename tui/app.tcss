@@ -1,0 +1,84 @@
+$ink: #fff3e3;
+$muted: #bcb4b1;
+$accent: #f52240;
+$surface: #222126;
+
+Screen { background: #04020a; color: $ink; align: center middle; padding: 1 0; }
+#panel { width: 90%; max-width: 88; height: auto; }
+#welcome { height: auto; margin-bottom: 1; }
+#brand { height: 4; align: center middle; }
+#mascot { width: 6; height: 100%; margin-right: 2; }
+#wordmark, #title, #heading, #output { display: none; }
+#small-logo, #wordmark { width: auto; height: 100%; text-wrap: nowrap; }
+Screen.wide #brand { height: 6; }
+Screen.wide #mascot { width: 10; }
+Screen.wide #wordmark { display: block; }
+Screen.wide #small-logo, Screen.small_title #small-logo, Screen.small_title #mascot { display: none; }
+Screen.small_title #brand { height: 1; }
+#title, #name, #question, .past-question { text-style: bold; }
+#title, #tagline { width: 100%; content-align: center middle; }
+#tagline { color: #cfc6be; margin-top: 1; }
+
+Screen.working #panel { height: 100%; }
+Screen.working #welcome { display: none; }
+Screen.working #heading, Screen.working #output { display: block; }
+#heading { height: 3; border-bottom: solid #383c46; }
+#name { height: 100%; width: auto; content-align: left middle; }
+#session { height: 100%; width: 1fr; padding: 0 1; content-align: left middle; color: $muted; text-wrap: nowrap; text-overflow: ellipsis; }
+#status { height: 100%; width: auto; content-align: right middle; color: $accent; }
+Screen.done #status { color: #85d7ad; }
+#output { height: 1fr; padding: 1 0; scrollbar-size: 1 1; scrollbar-color: #656a76; scrollbar-background: #16181e; }
+#receipts { height: auto; color: $muted; }
+#history { height: auto; }
+.past-answer { margin: 1 0 2 0; }
+.receipt, #result { margin-top: 1; }
+.failed { color: $accent; }
+
+#composer, #permissions { background: $surface; border-left: thick $accent; }
+#composer { height: 3; }
+#arrow { width: 4; height: 100%; content-align: center middle; text-style: bold; color: $accent; pointer: text; }
+#composer Input, #composer Input:focus {
+    width: 1fr;
+    height: 100%;
+    padding: 1 1 1 0;
+    border: none;
+    background: transparent;
+    color: $ink;
+}
+#composer Input > .input--placeholder { color: #f3e9dd; text-style: bold; }
+#composer Input:disabled > .input--placeholder { color: $muted; text-style: none; }
+#composer Input > .input--cursor { background: $ink; color: $surface; }
+#permissions { height: 2; padding: 0 2; }
+#mode, #model, #mode-hint { height: 1; text-wrap: nowrap; }
+#mode { width: auto; color: #85d7ad; text-style: bold; pointer: pointer; }
+#mode.writable { color: #ff5266; }
+#mode:hover, #mode-hint:hover { text-style: underline; }
+#model { width: 1fr; color: $ink; text-overflow: ellipsis; pointer: text; }
+#mode-hint { width: auto; color: $muted; pointer: pointer; }
+
+Screen.small_title #title { display: block; }
+Screen.compact { padding: 0; }
+Screen.compact #permissions { height: 1; padding: 0 1; }
+Screen.compact #arrow { width: 2; }
+Screen.compact #output { padding: 0; }
+Screen.mini #tagline { display: none; }
+Screen.mini #heading { height: 1; border: none; }
+Screen.mini #composer { height: 1; }
+Screen.mini #composer Input { padding: 0; }
+
+ApprovalScreen { background: #04020a 80%; padding: 0; }
+#approval {
+    width: 92%; max-width: 94; height: 85%; max-height: 36;
+    padding: 0 2; background: $surface; border: round #ff5266;
+}
+#approval-title { height: 2; color: $ink; text-style: bold; }
+#approval-scroll { height: 1fr; background: #121116; padding: 0 1; scrollbar-size: 1 1; }
+#approval-actions { height: 3; align-horizontal: right; }
+#approval-actions Button { width: 16; min-width: 0; height: 100%; border: none; color: $ink; }
+#deny { background: #3a3942; }
+#allow { background: #af1934; margin-left: 1; }
+#approval-actions Button:focus { text-style: bold underline; }
+#approval-actions Button:hover { background-tint: white 12%; }
+ApprovalScreen.compact #approval { width: 100%; height: 100%; padding: 0; }
+ApprovalScreen.compact #approval-title, ApprovalScreen.compact #approval-actions { height: 1; }
+ApprovalScreen.compact #approval-actions Button { width: 1fr; }
