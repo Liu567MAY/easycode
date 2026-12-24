@@ -8,7 +8,7 @@ from coding_agent.run_log import configure_logging
 
 
 if __name__ == "__main__":
-    parser = ArgumentParser(description="EasyCode 编程助手，写入和运行测试前逐次确认")
+    parser = ArgumentParser(description="EasyCode 编程助手，默认只读，可写模式直接写入，运行测试前需确认")
     parser.add_argument("--workspace", type=Path, default=Path.cwd(), help="任务工作区，默认为当前目录")
     args = parser.parse_args()
     # 普通运行窗口可能把界面的局部重绘当成新行追加。

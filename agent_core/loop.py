@@ -5,6 +5,7 @@ from collections.abc import Callable, Coroutine
 from threading import Event
 from time import perf_counter
 
+from agent_core import trace_span
 from agent_core.cancellation import check_cancelled
 from agent_core.tools.invocation import invoke_tool
 from agent_core.tools.registry import ToolRegistry
@@ -42,15 +43,16 @@ async def agent_loop(
         check_cancelled(cancel_event)
         start = perf_counter()
         log.info("model request=%d messages=%d", turn + 1, len(system) + len(messages))
-        response = await model(system + messages, tools)
-        check_cancelled(cancel_event)
-        messages.append(response)
-        tool_calls = response.get("tool_calls") or []
-        log.info("model response calls=%d elapsed=%.3fs", len(tool_calls), perf_counter() - start)
-        if not tool_calls:
-            if not response.get("content"):
-                raise RunError("模型没有返回可用回答")
-            return response["content"]
+        with trace_span("llm"):
+            response = await model(system + messages, tools)
+            check_cancelled(cancel_event)
+            messages.append(response)
+            tool_calls = response.get("tool_calls") or []
+            log.info("model response calls=%d elapsed=%.3fs", len(tool_calls), perf_counter() - start)
+            if not tool_calls:
+                if not response.get("content"):
+                    raise RunError("模型没有返回可用回答")
+                return response["content"]
         if turn == max_rounds:
             break
         for tool_call in tool_calls:

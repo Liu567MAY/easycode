@@ -2,10 +2,6 @@
 
 EasyCode 是一个用 Python 编写的终端编程助手（Coding Agent Harness）。你可以让它在项目里找代码，沿着调用链追问，再切换到可写模式修改文件、补充测试。退出终端后，可以回到同一个工作区继续对话。
 
-<p align="center">
-  <img src="tui/receipt.png" width="640" alt="EasyCode 代码茶铺插画，展示从提问到读取 README、回答启动方式的过程">
-</p>
-
 EasyCode 用 **Textual** 展示问答、工具回执和审批窗口，通过 **OpenAI Python SDK** 调用 **DeepSeek**。它默认只读，工具参数由 **Pydantic** 校验。每次运行本地 pytest 前，你都能看到将要执行的命令和工作目录。
 
 ## 快速开始
@@ -19,10 +15,11 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-已有虚拟环境时可以跳过创建步骤。想先离线验证项目，可以直接运行测试，无需 API Key。
+已有虚拟环境时可以跳过创建步骤。仓库不包含本地测试目录。安装依赖后，可以先离线检查依赖和命令行入口，无需 API Key。
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe main.py --help
 ```
 
 ### 启动对话
@@ -52,9 +49,9 @@ $env:DEEPSEEK_API_KEY = Read-Host "DeepSeek API Key" -MaskInput
 
 想试试写入时，在空闲状态按 **Tab** 切换到可写模式，再提交下面的任务。
 
-> 先检查 tests/test_session.py，再补一个测试，验证会话标题只取首条消息的前 40 个字符。完成后请求运行 pytest。
+> 阅读 coding_agent/session/manager.py，把首次提交时生成会话标题的规则补充到 README 的「会话与快捷键」一节。
 
-可写模式会直接修改文件。建议先保存手头的工作，完成后用 `git diff` 检查改动。测试审批窗口默认选中「拒绝」，按 **Tab** 选中「允许一次」后按 **Enter**，或按 **Esc** 拒绝这次操作。
+可写模式会直接修改文件。建议先保存手头的工作，完成后用 `git diff` 检查改动。在有本地测试的项目里，还可以让 EasyCode 运行 pytest。测试审批窗口默认选中「拒绝」，按 **Tab** 选中「允许一次」后按 **Enter**，或按 **Esc** 拒绝这次操作。
 
 ## 工具与权限
 
@@ -92,20 +89,41 @@ $env:DEEPSEEK_API_KEY = Read-Host "DeepSeek API Key" -MaskInput
 
 恢复时，只把成功且工具调用完整配对的轮次发给模型。失败和取消的记录留在本地，已执行的工具不会重放，过去的审批也不会复用。对话变长时，可以按 **Ctrl+K** 开始新的会话。
 
+## 可选的 LangSmith 追踪
+
+追踪默认关闭。已设置 `DEEPSEEK_API_KEY` 后，如需追踪，在启动 EasyCode 的同一个 PowerShell 终端运行以下命令。
+
+```powershell
+$env:LANGSMITH_TRACING = "true"
+$env:LANGSMITH_API_KEY = Read-Host "LangSmith API Key" -MaskInput
+$env:LANGSMITH_PROJECT = "EasyCode"
+.\.venv\Scripts\python.exe main.py
+```
+
+只有开关为 `true` 且提供了 LangSmith 密钥时才创建客户端。项目名默认为 `EasyCode`，自定义服务地址可设置 `LANGSMITH_ENDPOINT`。要关闭追踪，在下次启动前设置 `$env:LANGSMITH_TRACING = "false"`。
+
+每次调用 `AgentRunner.run()` 对应一条 Trace。可在 LangSmith 按元数据 `session_id` 查看同一会话的多轮运行，按 `run_id` 对照本地日志。CLI 单次运行没有会话编号。展开 Trace 可按 `sequence` 查看模型和工具的先后顺序、耗时、状态及异常类型。模型返回用量时，`llm` 节点会记录输入、输出和总 Token 数。
+
+会话历史在 Runner 执行前读取、返回后保存。读取失败时不会启动模型或创建 Runner Trace。保存失败时，Trace 反映本次执行结果，界面和本地日志会另行提示保存错误。
+
+[追踪模块](coding_agent/tracing.py) 只向 LangSmith 提交上述信息、模型标识和已注册的工具名。提示词、消息正文、源码、工作区路径、工具参数与结果、异常正文和堆栈都不上传。SDK 在后台批量发送，追踪失败可能造成记录缺失，Agent 会继续执行。
+
 ## 从源码看一次对话
 
 ```text
-TUI → SessionManager.send_message() → AgentRunner.run() → agent_loop()
-                                              │               ├── DeepSeek
-                                              │               └── ToolRegistry
-                                              └── SessionStore
+TUI → SessionManager.send_message()
+       ├── SessionStore.read_messages()
+       ├── AgentRunner.run() → agent_loop()
+       │                        ├── DeepSeek
+       │                        └── ToolRegistry
+       └── SessionStore.append_messages()
 ```
 
 | 入口 | 关注点 |
 | --- | --- |
 | [main.py](main.py) · [tui/app.py](tui/app.py) | 组装组件，处理键盘输入、工具回执、审批和取消 |
-| [SessionManager](coding_agent/session/manager.py) · [SessionStore](coding_agent/session/store.py) | 切换会话、校验工作区归属、读写历史 |
-| [AgentRunner](coding_agent/runner.py) | 为本轮创建工具注册表，加载历史，结束后仅保存增量 |
+| [SessionManager](coding_agent/session/manager.py) · [SessionStore](coding_agent/session/store.py) | 切换会话、校验工作区归属、加载历史，运行结束后只保存本轮新增消息 |
+| [AgentRunner](coding_agent/runner.py) | 生成运行编号，组装系统提示词和工具注册表，调用 Loop，处理取消、异常和运行追踪 |
 | [Agent Loop](agent_core/loop.py) · [工具分派](agent_core/tools/invocation.py) | 按顺序执行工具，把结果和调用编号交还模型 |
 | [DeepSeek 适配层](llm/deepseek.py) · [内置工具](coding_agent/tools/builtin/) | 查看模型请求格式和各个工具的具体实现 |
 
