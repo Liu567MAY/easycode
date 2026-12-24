@@ -1,10 +1,16 @@
 """调用深度求索模型服务，将响应转换为运行内核使用的消息。"""
 
 import os
+from contextvars import ContextVar
 
 from openai import APIError, APIStatusError, APITimeoutError, AsyncOpenAI
 
 from agent_core.loop import RunError
+
+
+MODEL_NAME = "deepseek-flash"
+# 模型请求运行在独立 Task，使用当前请求专属的字典传回计数，避免污染会话消息。
+token_usage: ContextVar[dict[str, int] | None] = ContextVar("token_usage", default=None)
 
 
 async def complete(messages: list[dict], tools: list[dict]) -> dict:
@@ -15,7 +21,7 @@ async def complete(messages: list[dict], tools: list[dict]) -> dict:
     try:
         async with AsyncOpenAI(api_key=key, base_url="https://api.deepseek.com", timeout=45, max_retries=0) as client:
             result = await client.chat.completions.create(
-                model="deepseek-flash", messages=messages, tools=tools, extra_body={"thinking": {"type": "disabled"}}
+                model=MODEL_NAME, messages=messages, tools=tools, extra_body={"thinking": {"type": "disabled"}}
             )
     except APITimeoutError:
         raise RunError("模型请求超时") from None
@@ -24,6 +30,16 @@ async def complete(messages: list[dict], tools: list[dict]) -> dict:
     except APIError:
         raise RunError("模型请求失败，请检查网络或服务状态") from None
 
+    counts = token_usage.get()
+    if counts is not None and (usage := getattr(result, "usage", None)) is not None:
+        for name, field in (
+            ("input_tokens", "prompt_tokens"),
+            ("output_tokens", "completion_tokens"),
+            ("total_tokens", "total_tokens"),
+        ):
+            value = getattr(usage, field, None)
+            if type(value) is int and value >= 0:
+                counts[name] = value
     choice = result.choices[0]
     if choice.finish_reason not in ("stop", "tool_calls"):
         raise RunError("模型响应未正常完成")

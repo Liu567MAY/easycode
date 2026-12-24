@@ -6,10 +6,11 @@ from uuid import uuid4
 
 from pydantic import AwareDatetime, BaseModel, Field
 
+from coding_agent import RunStatus
+
 
 SESSION_ID_PATTERN = r"^sess-[0-9a-f]{12}$"
 SessionStatus = Literal["waiting_for_input", "active"]
-RunStatus = Literal["success", "failed", "cancelled"]
 
 
 def now() -> datetime:

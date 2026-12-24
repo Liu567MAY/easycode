@@ -6,6 +6,7 @@ from time import perf_counter
 
 from pydantic import ValidationError
 
+from agent_core import trace_span
 from agent_core.tools.base import Params, ToolError
 from agent_core.tools.registry import ToolRegistry
 
@@ -31,14 +32,16 @@ async def invoke_tool(tool_call: dict, registry: ToolRegistry, log: logging.Logg
     start = perf_counter()
     function = tool_call.get("function")
     name = function.get("name") if isinstance(function, dict) else None
-    call_id = tool_call["id"]
+    tool = registry.get(name) if isinstance(name, str) else None
+    # 只使用宿主注册的名字，未知工具名可能包含模型输出的敏感文本。
+    name = tool.name if tool is not None else "unknown"
     try:
-        tool = registry.get(name) if isinstance(name, str) else None
-        if tool is None:
-            name = "unknown"
-            raise ToolError("未注册的工具")
-        params = _validate_arguments(function.get("arguments"), tool.params_model)
-        output = await tool.invoke(params)
+        with trace_span("tool", name):
+            call_id = tool_call["id"]
+            if tool is None:
+                raise ToolError("未注册的工具")
+            params = _validate_arguments(function.get("arguments"), tool.params_model)
+            output = await tool.invoke(params)
     except ToolError as exc:
         output = f"工具错误：{exc}"
         log.warning("tool=%r tool_call_id=%r status=error elapsed=%.3fs", name, call_id, perf_counter() - start)
