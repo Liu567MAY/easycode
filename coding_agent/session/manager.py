@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from threading import Event
 from uuid import uuid4
 
+from agent_core.context import Context
 from coding_agent.run_log import log_unexpected
 from coding_agent.runner import AgentRunner, RunOutcome
 from coding_agent.session.model import Session, now
@@ -110,6 +111,7 @@ class SessionManager:
         direct_write: bool = False,
         cancel_event: Event | None = None,
     ) -> RunOutcome:
+        """将提问、权限及回调交给 Runner，按取消信号收尾，保存原始增量后返回运行结果。"""
         with self._operation():
             if self.runner.workspace != self.store.workspace:
                 raise SessionError("会话不属于当前工作区")
@@ -119,24 +121,24 @@ class SessionManager:
             session.status = "active"
             self._cancel_event = cancel_event or Event()
             outer_cancel = None
-            messages: list[dict] = []
+            context = Context()
             history_length = 0
             try:
                 await asyncio.to_thread(self.store.write_meta, session)
                 self.current = session
                 try:
                     if not self._cancel_event.is_set():
-                        messages = await asyncio.to_thread(self.store.read_messages, session.id)
+                        context = await asyncio.to_thread(self.store.read_context, session)
                 except asyncio.CancelledError as exc:
                     outer_cancel = exc
                     outcome = self._read_failure(session, exc)
                 except Exception as exc:
                     outcome = self._read_failure(session, exc)
                 else:
-                    history_length = len(messages)
+                    history_length = len(context.messages)
                     try:
                         outcome = await self.runner.run(
-                            prompt, messages=messages, session_id=session.id, on_start=session.run_ids.append,
+                            prompt, context=context, session_id=session.id, on_start=session.run_ids.append,
                             on_tool=on_tool, approve=approve, direct_write=direct_write, cancel_event=self._cancel_event,
                         )
                     except asyncio.CancelledError as exc:
@@ -145,14 +147,20 @@ class SessionManager:
                         outcome = RunOutcome(session.run_ids[-1], "cancelled")
                 # Runner 忙时不会触发 on_start，不能给未执行的任务追加历史。
                 if session.run_ids and session.run_ids[-1] == outcome.run_id:
-                    added = messages[history_length:] or [{"role": "user", "content": prompt}]
+                    added = context.messages[history_length:] or [{"role": "user", "content": prompt}]
                     outcome = await self._save_run(session, outcome, added)
             finally:
                 session.status = "waiting_for_input"
                 session.updated_at = now()
                 self._cancel_event = None
             try:
-                await asyncio.to_thread(self.store.write_meta, session)
+                # 只有成功且已追加到历史的运行能推进摘要，失败和取消记录不会参与回放。
+                if outcome.status == "success" and (
+                    context.compacted_until != session.compacted_until or context.summary != session.summary
+                ):
+                    await asyncio.to_thread(self.store.write_meta, session, context)
+                else:
+                    await asyncio.to_thread(self.store.write_meta, session)
             except (OSError, SessionError):
                 logging.getLogger("easycode").warning("session meta update failed", extra={"run_id": outcome.run_id})
                 # 运行记录已经提交，更新索引失败不能诱导用户重复执行任务。

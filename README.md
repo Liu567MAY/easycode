@@ -60,6 +60,7 @@ $env:DEEPSEEK_API_KEY = Read-Host "DeepSeek API Key" -MaskInput
 | 模式 | 可用工具 | 行为 |
 | --- | --- | --- |
 | 只读 | `list_dir`、`find_files`、`search_text`、`read_file` | 在工作区内列目录、查找、搜索和读取文件 |
+| 两种模式均可用 | `compact` | 请求在本批工具全部回填后总结早期对话，不读写工作区 |
 | 可写 | 额外启用 `edit_file`、`write_file` | 直接替换唯一匹配的文本或新建文件，新建时拒绝覆盖已有文件 |
 | 可写且本次已批准 | `run_tests` | 在工作区运行预设的 pytest 命令，模型不能指定命令、参数或工作目录 |
 
@@ -86,10 +87,18 @@ $env:DEEPSEEK_API_KEY = Read-Host "DeepSeek API Key" -MaskInput
 
 每个会话绑定工作区绝对路径，数据以**明文**保存在 `~/.easycode/sessions/<会话编号>/`。文件中可能含有源码和测试输出，请妥善保管。
 
-- `meta.json` 保存标题、工作区、状态、时间和历次 `run_id`。
+- `meta.json` 保存标题、工作区、状态、时间和历次 `run_id`，以及最近一次有效摘要、已覆盖的消息数和校验值。
 - `thread.jsonl` 每次运行追加一行，保存运行编号、状态和本轮新增的消息。工具结果的 `tool_call_id` 对应原始调用的 `id`，系统提示词只在请求模型时加入。
 
-恢复时，只把成功且工具调用完整配对的轮次发给模型。失败和取消的记录留在本地，已执行的工具不会重放，过去的审批也不会复用。对话变长时，可以按 **Ctrl+K** 开始新的会话。
+恢复时，只回放成功且工具调用完整配对的轮次。摘要与历史不匹配时，从完整可回放记录重新构建上下文。失败和取消的记录留在本地，已执行的工具不会重放，过去的审批也不会复用。
+
+### 长对话如何压缩
+
+每次主请求前，EasyCode 保留最近两批工具结果，将更早的长输出缩短为最多 512 个字符。这个处理只影响发给模型的副本，终端历史和本地原始消息保持完整。
+
+当前模型按 100 万 Token 窗口预留 3.2 万用于输出。系统提示词、摘要、可见消息和工具定义的本地估算合计达到剩余预算的 80% 时，或模型调用 `compact` 时，EasyCode 会尝试合并旧摘要和新覆盖的对话。摘要请求不带工具，会额外消耗 API 额度。没有可压缩的历史时跳过。
+
+同一任务经过多次压缩，主请求仍会保留本轮用户指令原文。只有完整请求的估算 Token 数下降且未超出预算时，才采用新摘要。摘要失败或没有节省 Token 时保留原上下文，本轮等可压缩范围扩大后才再尝试。若仍超出输入预算，本轮停止，可缩短输入或按 **Ctrl+K** 新建会话。只有成功的运行写入原始记录后才持久化摘要。
 
 ## 可选的 LangSmith 追踪
 
@@ -114,21 +123,29 @@ $env:LANGSMITH_PROJECT = "EasyCode"
 
 ```text
 TUI → SessionManager.send_message()
-       ├── SessionStore.read_messages()
+       ├── SessionStore.read_context() → 创建 Context，恢复原始历史、摘要和边界
        ├── AgentRunner.run()
-       │    ├── Context(系统提示词, 历史消息)
-       │    └── agent_loop(context=...)
-       │         ├── Context.request_messages() → DeepSeek
-       │         └── ToolRegistry → context.messages.append()
-       └── SessionStore.append_messages()
+       │    ├── 填入 Context.system_prompt，创建本轮 Compactor
+       │    └── agent_loop() → 向 context.messages 追加用户消息
+       │         ├── ① Compactor.auto_compact()  每次主请求前
+       │         │    ├── micro_compact() → 从 Context 取请求副本，精简旧工具输出
+       │         │    └── 达到阈值或收到 compact 请求 → 按需更新摘要和边界
+       │         ├── ② DeepSeek → 追加模型回复，无工具调用则结束循环
+       │         └── ③ 逐个执行工具，追加结果，整批完成后回到 ①
+       │              └── CompactTool.invoke() → 只标记压缩请求
+       ├── SessionStore.append_messages() → 保存本轮新增的原始消息
+       └── SessionStore.write_meta() → 运行和消息保存均成功后才更新摘要和边界
 ```
+
+同一次提交中，Runner、Loop 和压缩器共享一个 [Context](agent_core/context.py)。Loop 只向原始 `messages` 追加消息。[Compactor](agent_core/compactor.py) 精简请求副本，[CompactTool](coding_agent/tools/builtin/compact.py) 只设置同一个压缩器的 `requested` 标记。下一次提交时，SessionStore 根据已保存的记录重新构建 Context。
 
 | 入口 | 关注点 |
 | --- | --- |
 | [main.py](main.py) · [tui/app.py](tui/app.py) | 组装组件，处理键盘输入、工具回执、审批和取消 |
 | [SessionManager](coding_agent/session/manager.py) · [SessionStore](coding_agent/session/store.py) | 切换会话、校验工作区归属、加载历史，运行结束后只保存本轮新增消息 |
 | [AgentRunner](coding_agent/runner.py) | 生成运行编号，组装系统提示词和工具注册表，调用 Loop，处理取消、异常和运行追踪 |
-| [Context](agent_core/context.py) | 原地追加用户消息、模型回复和工具结果，只在生成模型请求列表时加入系统消息 |
+| [Context](agent_core/context.py) | 保留原始消息，按摘要覆盖范围构建模型请求 |
+| [Compactor](agent_core/compactor.py) · [compact 工具](coding_agent/tools/builtin/compact.py) | 精简早期工具输出，按预算或模型请求更新摘要 |
 | [Agent Loop](agent_core/loop.py) · [工具分派](agent_core/tools/invocation.py) | 按顺序执行工具，把结果和调用编号交还模型 |
 | [DeepSeek 适配层](llm/deepseek.py) · [内置工具](coding_agent/tools/builtin/) | 查看模型请求格式和各个工具的具体实现 |
 

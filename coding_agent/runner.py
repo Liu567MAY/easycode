@@ -10,9 +10,11 @@ from threading import Event
 from time import perf_counter
 from uuid import uuid4
 
+from agent_core import Model, RunError
 from agent_core.cancellation import check_cancelled
+from agent_core.compactor import Compactor
 from agent_core.context import Context
-from agent_core.loop import Model, RunError, agent_loop
+from agent_core.loop import agent_loop
 from agent_core.tools.base import ToolError
 from agent_core.tools.registry import ToolRegistry
 from coding_agent import RunStatus
@@ -20,11 +22,11 @@ from coding_agent.run_log import log_unexpected
 from coding_agent.tools.approval import Approval
 from coding_agent.tools.base import ToolNotice
 from coding_agent.tools.builtin import (
-    EditFileTool, FindFilesTool, ListDirTool, ReadFileTool, RunTestsTool, SearchTextTool, WriteFileTool,
+    CompactTool, EditFileTool, FindFilesTool, ListDirTool, ReadFileTool, RunTestsTool, SearchTextTool, WriteFileTool,
 )
 from coding_agent.tracing import finish_trace, start_trace
 from coding_agent.workspace import MAX_OUTPUT, decode_text, read_bytes, resolve_path
-from llm.deepseek import complete
+from llm.deepseek import CONTEXT_WINDOW, OUTPUT_RESERVE, complete
 
 
 SYSTEM_PROMPT = """你是 EasyCode，协助用户在当前工作区完成开发任务。
@@ -94,12 +96,14 @@ class AgentRunner:
         return f"{base}\n## 项目约定（AGENTS.md）\n{rules}"
 
     def _build_registry(
-        self, *, on_tool: ToolNotice | None = None, approve: Approval | None = None,
+        self, compactor: Compactor, *, on_tool: ToolNotice | None = None, approve: Approval | None = None,
         direct_write: bool = False, cancel_event: Event | None = None,
     ) -> ToolRegistry:
+        """按本轮权限、通知、审批及取消信号创建注册表，压缩工具与 Loop 共用传入的压缩器。"""
         registry = ToolRegistry()
         for tool_class in (ReadFileTool, ListDirTool, FindFilesTool, SearchTextTool):
             registry.register(tool_class(self._workspace, on_tool, cancel_event=cancel_event))
+        registry.register(CompactTool(compactor))
         if direct_write or approve is not None:
             for tool_class in (EditFileTool, WriteFileTool):
                 registry.register(tool_class(
@@ -118,10 +122,13 @@ class AgentRunner:
         approve: Approval | None = None,
         direct_write: bool = False,
         cancel_event: Event | None = None,
-        messages: list[dict] | None = None,
+        context: Context | None = None,
         session_id: str | None = None,
     ) -> RunOutcome:
-        """运行一次任务，Context 原地追加消息，session_id 仅用于追踪。"""
+        """按宿主的权限、回调和取消信号执行提问，返回运行结果。
+
+        提供上下文时原地追加消息并更新摘要，省略时使用独立上下文。会话编号仅用于追踪。
+        """
         run_id = uuid4().hex
         trace = start_trace(run_id, session_id)
         if self._cancel_event is not None:
@@ -138,13 +145,17 @@ class AgentRunner:
             if on_start is not None:
                 on_start(run_id)
             check_cancelled(cancel_event)
-            system_prompt = await asyncio.to_thread(self._build_system_prompt)
+            if context is None:
+                context = Context()
+            context.system_prompt = await asyncio.to_thread(self._build_system_prompt)
             check_cancelled(cancel_event)
-            # 原先由 Loop 在入口补建历史列表。Session 即使传入空列表，也要在原列表上计算增量。
-            context = Context(system_prompt, messages if messages is not None else [])
-            registry = self._build_registry(on_tool=on_tool, approve=approve, direct_write=direct_write, cancel_event=cancel_event)
+            compactor = Compactor(CONTEXT_WINDOW - OUTPUT_RESERVE)
+            registry = self._build_registry(
+                compactor, on_tool=on_tool, approve=approve, direct_write=direct_write, cancel_event=cancel_event,
+            )
             answer = await agent_loop(
-                prompt, self._request_model, registry, run_id, context=context, cancel_event=cancel_event,
+                prompt, self._request_model, registry, run_id, context=context,
+                compactor=compactor, cancel_event=cancel_event,
             )
         except (asyncio.CancelledError, CancelledError, RunError) as exc:
             error_type = type(exc).__name__

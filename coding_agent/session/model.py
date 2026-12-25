@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
 from coding_agent import RunStatus
 
@@ -25,6 +25,21 @@ class Session(BaseModel):
     created_at: AwareDatetime = Field(default_factory=now)
     updated_at: AwareDatetime = Field(default_factory=now)
     run_ids: list[str] = Field(default_factory=list)
+    summary: str = ""
+    compacted_until: int = 0
+    summary_digest: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def validate_summary(cls, data: object) -> object:
+        """检查传入元数据的可选摘要字段，类型损坏时返回去掉摘要的会话数据。"""
+        if isinstance(data, dict) and (
+            not isinstance(data.get("summary", ""), str)
+            or type(data.get("compacted_until", 0)) is not int
+            or not isinstance(data.get("summary_digest", ""), str)
+        ):
+            return {**data, "summary": "", "compacted_until": 0, "summary_digest": ""}
+        return data
 
 
 class SessionRun(BaseModel):

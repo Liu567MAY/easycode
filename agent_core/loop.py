@@ -1,23 +1,15 @@
 """通过上下文收发消息，决定何时执行工具、继续请求或结束。"""
 
 import logging
-from collections.abc import Callable, Coroutine
 from threading import Event
 from time import perf_counter
 
-from agent_core import trace_span
+from agent_core import Model, RunError, trace_span
 from agent_core.cancellation import check_cancelled
+from agent_core.compactor import Compactor
 from agent_core.context import Context
 from agent_core.tools.invocation import invoke_tool
 from agent_core.tools.registry import ToolRegistry
-
-
-class RunError(Exception):
-    """可向用户展示的运行失败原因。"""
-
-
-# 模型接收消息列表和工具定义，返回一条助手消息。
-Model = Callable[[list[dict], list[dict]], Coroutine[None, None, dict]]
 
 
 async def agent_loop(
@@ -28,17 +20,23 @@ async def agent_loop(
     max_rounds: int = 40,
     *,
     context: Context,
+    compactor: Compactor,
     cancel_event: Event | None = None,
 ) -> str:
-    """沿用调用方准备的上下文，按模型返回的顺序回填工具结果。"""
+    """将提问追加到上下文，按运行编号记录模型与注册表调用，返回最终回答。
+
+    压缩器在每次主请求前处理历史，工具按批次顺序回填，受轮数上限和取消信号约束。
+    """
     log = logging.LoggerAdapter(logging.getLogger("easycode"), {"run_id": run_id})
     context.messages.append({"role": "user", "content": prompt})
     tools = registry.tool_schemas()
     # 最后一轮工具执行后，仍允许模型读到结果并给出最终回答。
     for turn in range(max_rounds + 1):
         check_cancelled(cancel_event)
+        # 只有上一批结果全部回填后才会进入下一轮，同批压缩请求只处理一次。
+        messages = await compactor.auto_compact(context, tools, model, cancel_event, log)
+        check_cancelled(cancel_event)
         start = perf_counter()
-        messages = context.request_messages()
         log.info("model request=%d messages=%d", turn + 1, len(messages))
         with trace_span("llm"):
             response = await model(messages, tools)

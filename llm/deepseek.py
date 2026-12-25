@@ -3,25 +3,27 @@
 import os
 from contextvars import ContextVar
 
-from openai import APIError, APIStatusError, APITimeoutError, AsyncOpenAI
+from openai import APIError, APIStatusError, APITimeoutError, AsyncOpenAI, omit
 
-from agent_core.loop import RunError
+from agent_core import RunError
 
 
 MODEL_NAME = "deepseek-flash"
+CONTEXT_WINDOW = 1_000_000
+OUTPUT_RESERVE = 32_000
 # 模型请求运行在独立 Task，使用当前请求专属的字典传回计数，避免污染会话消息。
 token_usage: ContextVar[dict[str, int] | None] = ContextVar("token_usage", default=None)
 
 
 async def complete(messages: list[dict], tools: list[dict]) -> dict:
-    """发送一次非流式模型请求，保留回复正文、工具调用及其编号。"""
+    """发送消息和工具定义，返回保留调用编号的助手消息。摘要请求传空工具列表。"""
     key = os.getenv("DEEPSEEK_API_KEY")
     if not key:
         raise RunError("缺少环境变量 DEEPSEEK_API_KEY")
     try:
         async with AsyncOpenAI(api_key=key, base_url="https://api.deepseek.com", timeout=45, max_retries=0) as client:
             result = await client.chat.completions.create(
-                model=MODEL_NAME, messages=messages, tools=tools, extra_body={"thinking": {"type": "disabled"}}
+                model=MODEL_NAME, messages=messages, tools=tools or omit, extra_body={"thinking": {"type": "disabled"}}
             )
     except APITimeoutError:
         raise RunError("模型请求超时") from None

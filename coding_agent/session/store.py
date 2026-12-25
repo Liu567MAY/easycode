@@ -1,5 +1,6 @@
 """按工作区校验会话归属，每次运行只向历史追加一行。"""
 
+import hashlib
 import json
 import logging
 import re
@@ -9,6 +10,7 @@ from tempfile import NamedTemporaryFile
 
 from pydantic import ValidationError
 
+from agent_core.context import Context
 from coding_agent.session.model import SESSION_ID_PATTERN, RunStatus, Session, SessionRun
 
 
@@ -56,6 +58,14 @@ def _is_complete(messages: list[dict]) -> bool:
     return False
 
 
+def _summary_digest(summary: str, messages: list[dict], end: int) -> str:
+    """返回摘要和已覆盖消息的校验值，防止跳过损坏记录后同一边界指向其他消息。"""
+    digest = hashlib.sha256(summary.encode("utf-8"))
+    for index in range(end):
+        digest.update(json.dumps(messages[index], ensure_ascii=False, sort_keys=True).encode("utf-8"))
+    return digest.hexdigest()
+
+
 class SessionStore:
     def __init__(self, workspace: Path, *, root: Path | None = None):
         self.workspace = workspace.resolve()
@@ -70,7 +80,8 @@ class SessionStore:
             raise SessionError("会话路径不安全")
         return path
 
-    def write_meta(self, session: Session) -> None:
+    def write_meta(self, session: Session, context: Context | None = None) -> None:
+        """原子写入会话元数据，仅在原始记录已保存时传入上下文以更新摘要，无返回值。"""
         if Path(session.workspace) != self.workspace:
             raise SessionError("会话不属于当前工作区")
         path = self._path(session.id, "meta.json")
@@ -79,12 +90,22 @@ class SessionStore:
             self.read_meta(session.id)
         else:
             path.parent.mkdir(mode=0o700, parents=True)
+        updates = {}
+        if context is not None:
+            end = context.compacted_until
+            updates = {
+                "summary": context.summary,
+                "compacted_until": end,
+                "summary_digest": _summary_digest(context.summary, context.messages, end) if end else "",
+            }
         stream = NamedTemporaryFile(dir=path.parent, delete=False)
         temporary = Path(stream.name)
         try:
             with stream:
-                stream.write(session.model_dump_json(indent=2).encode("utf-8"))
+                stream.write(session.model_copy(update=updates).model_dump_json(indent=2).encode("utf-8"))
             temporary.replace(path)
+            for name, value in updates.items():
+                setattr(session, name, value)
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -132,6 +153,18 @@ class SessionStore:
                 continue
             messages.extend(run.messages)
         return messages
+
+    def read_context(self, session: Session) -> Context:
+        """用会话的可回放历史构建上下文，摘要过期或边界拆开工具批次时返回原始历史。"""
+        messages = self.read_messages(session.id)
+        end = session.compacted_until
+        if (
+            session.summary.strip() and 0 < end < len(messages)
+            and messages[end]["role"] != "tool"
+            and session.summary_digest == _summary_digest(session.summary, messages, end)
+        ):
+            return Context(messages=messages, summary=session.summary, compacted_until=end)
+        return Context(messages=messages)
 
     def append_messages(self, session_id: str, run_id: str, status: RunStatus, messages: list[dict]) -> None:
         self.read_meta(session_id)
