@@ -11,7 +11,9 @@ from time import perf_counter
 from uuid import uuid4
 
 from agent_core.cancellation import check_cancelled
+from agent_core.context import Context
 from agent_core.loop import Model, RunError, agent_loop
+from agent_core.tools.base import ToolError
 from agent_core.tools.registry import ToolRegistry
 from coding_agent import RunStatus
 from coding_agent.run_log import log_unexpected
@@ -21,6 +23,7 @@ from coding_agent.tools.builtin import (
     EditFileTool, FindFilesTool, ListDirTool, ReadFileTool, RunTestsTool, SearchTextTool, WriteFileTool,
 )
 from coding_agent.tracing import finish_trace, start_trace
+from coding_agent.workspace import MAX_OUTPUT, decode_text, read_bytes, resolve_path
 from llm.deepseek import complete
 
 
@@ -68,6 +71,28 @@ class AgentRunner:
         finally:
             self._request = None
 
+    def _build_system_prompt(self) -> str:
+        """每次提交读取一次工作区根目录的项目约定，同轮工具调用期间保持不变。"""
+        if not self._workspace.is_dir():
+            raise RunError("工作区目录不存在")
+        base = SYSTEM_PROMPT.format(workspace=self._workspace)
+        try:
+            # resolve_path 会把文件缺失也转成 ToolError。先用 lstat 区分缺失，再由它复查链接等路径限制。
+            (self._workspace / "AGENTS.md").lstat()
+            target = resolve_path(self._workspace, "AGENTS.md")
+            data, truncated = read_bytes(target)
+            rules = decode_text(data, truncated).strip()
+        except FileNotFoundError:
+            return base
+        except (ToolError, OSError):
+            raise RunError("无法读取工作区的 AGENTS.md") from None
+        if not rules and not truncated:
+            return base
+        if truncated or len(rules) > MAX_OUTPUT:
+            marker = "\n[AGENTS.md 已截断]"
+            rules = rules[:MAX_OUTPUT - len(marker)] + marker
+        return f"{base}\n## 项目约定（AGENTS.md）\n{rules}"
+
     def _build_registry(
         self, *, on_tool: ToolNotice | None = None, approve: Approval | None = None,
         direct_write: bool = False, cancel_event: Event | None = None,
@@ -96,7 +121,7 @@ class AgentRunner:
         messages: list[dict] | None = None,
         session_id: str | None = None,
     ) -> RunOutcome:
-        """运行一次任务，Loop 原地追加消息，session_id 仅用于追踪。"""
+        """运行一次任务，Context 原地追加消息，session_id 仅用于追踪。"""
         run_id = uuid4().hex
         trace = start_trace(run_id, session_id)
         if self._cancel_event is not None:
@@ -113,14 +138,13 @@ class AgentRunner:
             if on_start is not None:
                 on_start(run_id)
             check_cancelled(cancel_event)
-            if not await asyncio.to_thread(self._workspace.is_dir):
-                raise RunError("工作区目录不存在")
+            system_prompt = await asyncio.to_thread(self._build_system_prompt)
             check_cancelled(cancel_event)
+            # 原先由 Loop 在入口补建历史列表。Session 即使传入空列表，也要在原列表上计算增量。
+            context = Context(system_prompt, messages if messages is not None else [])
             registry = self._build_registry(on_tool=on_tool, approve=approve, direct_write=direct_write, cancel_event=cancel_event)
-            system_prompt = SYSTEM_PROMPT.format(workspace=self._workspace)
             answer = await agent_loop(
-                prompt, self._request_model, registry, run_id,
-                system_prompt=system_prompt, cancel_event=cancel_event, messages=messages,
+                prompt, self._request_model, registry, run_id, context=context, cancel_event=cancel_event,
             )
         except (asyncio.CancelledError, CancelledError, RunError) as exc:
             error_type = type(exc).__name__

@@ -37,7 +37,9 @@ $env:DEEPSEEK_API_KEY = Read-Host "DeepSeek API Key" -MaskInput
 .\.venv\Scripts\python.exe main.py --workspace "D:\demo"
 ```
 
-> 提交任务会调用 DeepSeek API 并消耗额度。模型可能收到工作区路径、读取的文件内容、测试输出以及当前会话的历史。请只在允许发送这些内容的项目中使用。
+每次提交时，EasyCode 会读取工作区根目录的 `AGENTS.md`，将项目约定和工作区路径一起放入系统提示词。同一次任务中的多次模型请求使用相同的约定，下一次提交时重新读取。文件缺失或为空时使用基础提示词，内容超过读取上限时会截断并标记。文件受保护、无法读取或不是 UTF-8 文本时，本次任务会在请求模型前停止。
+
+> 提交任务会调用 DeepSeek API 并消耗额度。即使在只读模式下，模型也会收到工作区路径和加载的 `AGENTS.md` 内容，还可能收到其他文件内容、测试输出以及当前会话的历史。请只在允许发送这些内容的项目中使用。
 
 ## 在 EasyCode 自己的仓库试一次
 
@@ -113,9 +115,11 @@ $env:LANGSMITH_PROJECT = "EasyCode"
 ```text
 TUI → SessionManager.send_message()
        ├── SessionStore.read_messages()
-       ├── AgentRunner.run() → agent_loop()
-       │                        ├── DeepSeek
-       │                        └── ToolRegistry
+       ├── AgentRunner.run()
+       │    ├── Context(系统提示词, 历史消息)
+       │    └── agent_loop(context=...)
+       │         ├── Context.request_messages() → DeepSeek
+       │         └── ToolRegistry → context.messages.append()
        └── SessionStore.append_messages()
 ```
 
@@ -124,6 +128,7 @@ TUI → SessionManager.send_message()
 | [main.py](main.py) · [tui/app.py](tui/app.py) | 组装组件，处理键盘输入、工具回执、审批和取消 |
 | [SessionManager](coding_agent/session/manager.py) · [SessionStore](coding_agent/session/store.py) | 切换会话、校验工作区归属、加载历史，运行结束后只保存本轮新增消息 |
 | [AgentRunner](coding_agent/runner.py) | 生成运行编号，组装系统提示词和工具注册表，调用 Loop，处理取消、异常和运行追踪 |
+| [Context](agent_core/context.py) | 原地追加用户消息、模型回复和工具结果，只在生成模型请求列表时加入系统消息 |
 | [Agent Loop](agent_core/loop.py) · [工具分派](agent_core/tools/invocation.py) | 按顺序执行工具，把结果和调用编号交还模型 |
 | [DeepSeek 适配层](llm/deepseek.py) · [内置工具](coding_agent/tools/builtin/) | 查看模型请求格式和各个工具的具体实现 |
 
