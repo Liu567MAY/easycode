@@ -8,8 +8,8 @@ from html import escape
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QTimer, Qt, Signal
-from PySide6.QtGui import QCloseEvent, QKeySequence, QResizeEvent, QShortcut
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QCloseEvent, QKeySequence, QResizeEvent, QShortcut, QTextCursor
 from PySide6.QtWidgets import QDialog, QMenu, QWidget
 
 from gui.layouts.workspace import setup_workspace
@@ -17,12 +17,14 @@ from gui.styles.theme import icon, status_text
 from gui.views.approval import ApprovalDialog
 from gui.views.chat import PromptEditor, Transcript
 from gui.views.details import RunDetails
+from gui.views.prompts import PromptPanel
 from gui.views.sidebar import Sessions
 
 if TYPE_CHECKING:
     from coding_agent.runner import RunOutcome
     from coding_agent.session.model import Session, SessionSnapshot
 
+NARROW_WIDTH = 960
 SHORTCUTS = "Enter 发送，Shift + Enter 换行，Ctrl + / 打开命令"
 RUNNING = "运行中 · Ctrl+C 取消"
 
@@ -39,43 +41,85 @@ class MainWindow(QWidget):
     def __init__(self, workspace: Path, model_name: str, input_budget: int) -> None:
         """按工作区、模型名称和可用预算装配视图，无返回值。"""
         super().__init__(objectName="workspace")
-        self.busy = False
-        self.heading = "新会话"
+        self.status = "就绪"
         self.project = workspace.name or str(workspace)
+        self.heading = self.project
         self.input_budget = input_budget
         self.dialog: ApprovalDialog | None = None
         self.sessions = Sessions(workspace)
         self.details = RunDetails()
+        self.prompts = PromptPanel()
         self.chat = Transcript()
         self.editor = PromptEditor()
         setup_workspace(self, workspace, model_name)
         self._connect_actions()
-        self.details.show_usage(0, input_budget, 0)
-        self.set_mode(False)
-        self.set_status("就绪")
+        self.show_usage(0, 0)
+        self.set_mode(self.mode.isChecked())
+        self.set_busy(False)
         self.update_title()
 
     def _connect_actions(self) -> None:
         """无参数，连接局部控件行为和面向控制器的操作信号，无返回值。"""
+        self.splitter.splitterMoved.connect(self._sync_panels)
         self.editor.submitted.connect(self._send_or_cancel)
         self.send.clicked.connect(self._send_or_cancel)
         self.sessions.create.clicked.connect(self.create_requested.emit)
         self.sessions.refresh.clicked.connect(self.refresh_requested.emit)
         self.sessions.selected.connect(self.resume_requested.emit)
-        self.folder.clicked.connect(self.sessions.search.setFocus)
-        self.toggle.toggled.connect(self.details.setVisible)
-        self.details.collapse.clicked.connect(self.toggle.click)
+        self.folder.clicked.connect(self.search_sessions)
+        self.toggle.clicked.connect(lambda checked: self.show_panel(self.details if checked else None))
+        self.prompt_button.clicked.connect(lambda checked: self.show_panel(self.prompts if checked else None))
+        self.details.collapse.clicked.connect(lambda: self.show_panel(None))
+        self.prompts.selected.connect(self.fill_prompt)
         self.mode.toggled.connect(self.set_mode)
         self.editor.toggle_mode.connect(self.mode.click)
         self.editor.page.connect(self.chat.page)
         self.sessions.commands.clicked.connect(self.show_commands)
-        self.toggle.toggled.connect(lambda: QTimer.singleShot(0, self.update_title))
         self.cancel_key = QShortcut(QKeySequence("Ctrl+C"), self, activated=self.cancel.emit)
-        self.cancel_key.setEnabled(False)
         QShortcut(QKeySequence("Ctrl+K"), self, activated=self.sessions.create.click)
         QShortcut(QKeySequence("Ctrl+R"), self, activated=self.clear_requested.emit)
         QShortcut(QKeySequence("Ctrl+Q"), self, activated=self.close)
         QShortcut(QKeySequence("Ctrl+/"), self, activated=self.show_commands)
+
+    def show_panel(self, panel: QWidget | None) -> None:
+        """显示指定右栏或收起，窄窗口只显示一个侧栏，无返回值。"""
+        self.sessions.setVisible(panel is None or self.width() >= NARROW_WIDTH)
+        if panel is not None:
+            self.right.setCurrentWidget(panel)
+        self.right.setVisible(panel is not None)
+        # 先让 Qt 恢复隐藏前的宽度，只有手动拖到边缘的侧栏才需要主动拉开。
+        self.splitter.refresh()
+        if panel is not None and not self.splitter.sizes()[2]:
+            self.splitter.moveSplitter(self.splitter.width() - self.right.minimumWidth(), 2)
+        self._sync_panels()
+
+    def _sync_panels(self) -> None:
+        """无参数，按分栏实际宽度同步右栏按钮和标题，无返回值。"""
+        # 拖至边缘时 Qt 将侧栏宽度置零，但控件仍然是可见状态。
+        panel = self.right.currentWidget() if self.splitter.sizes()[2] else None
+        self.toggle.setChecked(panel is self.details)
+        self.prompt_button.setChecked(panel is self.prompts)
+        self.update_title()
+
+    def search_sessions(self) -> None:
+        """无参数，在窄窗口先恢复会话侧栏，再聚焦搜索框，无返回值。"""
+        if self.sessions.isHidden():
+            self.show_panel(None)
+        if not self.splitter.sizes()[0]:
+            self.splitter.moveSplitter(self.sessions.minimumWidth(), 1)
+        self.sessions.search.setFocus()
+
+    def fill_prompt(self, content: str) -> None:
+        """用提示词正文替换草稿，支持撤销，不发出提交信号，无返回值。"""
+        if self.busy:
+            return
+        cursor = self.editor.textCursor()
+        cursor.select(QTextCursor.SelectionType.Document)
+        cursor.insertText(content)
+        self.editor.setTextCursor(cursor)
+        if self.width() < NARROW_WIDTH:
+            self.show_panel(None)
+        self.editor.setFocus()
 
     def _send_or_cancel(self) -> None:
         """无参数，提交输入和当前权限或请求取消正在运行的任务，无返回值。"""
@@ -87,7 +131,7 @@ class MainWindow(QWidget):
     def set_mode(self, writable: bool) -> None:
         """按可写标志更新权限提示并保留草稿光标，无返回值。"""
         self.mode.setText("可写" if writable else "只读")
-        self.mode.setIcon(icon("edit") if writable else icon("lock"))
+        self.mode.setIcon(icon("edit" if writable else "lock"))
         self.mode.setToolTip("直接编辑和新建文件，测试需逐次确认" if writable else "仅查找和读取文件，Tab 切换模式")
         self.editor.setFocus()
 
@@ -102,7 +146,7 @@ class MainWindow(QWidget):
         menu.addAction("切换读写模式\tTab", self.mode.click)
         menu.addSeparator()
         menu.addAction("刷新历史会话\t/sessions", self.sessions.refresh.click)
-        menu.addAction("搜索并恢复会话\t/resume", self.sessions.search.setFocus)
+        menu.addAction("搜索并恢复会话\t/resume", self.search_sessions)
         menu.addAction("退出\tCtrl+Q", self.close)
         menu.adjustSize()
         menu.popup(self.editor.mapToGlobal(self.editor.rect().topLeft()) - menu.rect().bottomLeft())
@@ -111,14 +155,14 @@ class MainWindow(QWidget):
         """按状态文字更新侧栏和折叠时仍可见的提示，无返回值。"""
         self.status = text
         self.details.status.setText(status_text(text))
-        self.hint.setText(text if self.busy else SHORTCUTS if text == "就绪" else f"{text}   ·   {SHORTCUTS}")
+        self.hint.setText(text if self.busy else f"{text}   ·   {SHORTCUTS}")
+        self.hint.setVisible(text != "就绪")
 
     def set_busy(self, busy: bool, running: bool = False) -> None:
         """根据操作和运行标志锁定会话及输入区，仅在任务期间启用取消，无返回值。"""
         self.busy = busy
-        self.sessions.setEnabled(not busy)
-        self.editor.setEnabled(not busy)
-        self.mode.setEnabled(not busy)
+        for widget in (self.sessions, self.prompts, self.folder, self.editor, self.mode):
+            widget.setEnabled(not busy)
         self.cancel_key.setEnabled(running)
         self.send.setEnabled(not busy or running)
         self.send.setIcon(icon("stop" if running else "arrow"))
@@ -130,15 +174,20 @@ class MainWindow(QWidget):
 
     def update_title(self) -> None:
         """按当前宽度截短工作区和标题，完整内容保留在悬浮提示，无参数，无返回值。"""
-        text = f"{self.project}   /   {self.heading}"
-        self.title.setText(self.title.fontMetrics().elidedText(text, Qt.TextElideMode.ElideMiddle, self.title.width()))
-        self.folder.setVisible(self.width() >= 1080 or not self.toggle.isChecked())
+        title = self.title.fontMetrics().elidedText(self.heading, Qt.TextElideMode.ElideMiddle, self.title.width())
+        self.title.setText(title)
+        width = min(136, self.pages.width() - 320)
+        name = self.folder.fontMetrics().elidedText(self.project, Qt.TextElideMode.ElideMiddle, width)
+        self.folder.setText(name.replace("&", "&&") if width >= 45 else "")
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         """接收窗口尺寸变化，小窗口自动收起详情，无返回值。"""
         super().resizeEvent(event)
-        if self.width() < 965 and event.oldSize().width() >= 965:
-            self.toggle.setChecked(False)
+        if self.width() >= NARROW_WIDTH:
+            self.sessions.show()
+        elif not event.oldSize().isValid() or event.oldSize().width() >= NARROW_WIDTH:
+            self.show_panel(None)
+            return
         self.update_title()
 
     def closeEvent(self, event: QCloseEvent) -> None:
@@ -172,8 +221,9 @@ class MainWindow(QWidget):
 
     def set_session_title(self, session: Session) -> None:
         """按当前会话刷新标题与编号，侧栏刷新失败也保持正确指向，无返回值。"""
-        self.heading = " ".join(session.title.split()) or "新会话"
-        self.title.setToolTip(f"{escape(self.heading)}\n{session.id}")
+        name = " ".join(session.title.split()) or "新会话"
+        self.heading = f"{self.project}   /   {name}"
+        self.title.setToolTip(f"{escape(name)}\n{session.id}")
         self.update_title()
 
     def reset_session(self, session: Session) -> None:
@@ -182,7 +232,7 @@ class MainWindow(QWidget):
         self.set_session_title(session)
         self.clear_search()
         self.editor.clear()
-        self.details.show_usage(0, self.input_budget, 0)
+        self.show_usage(0, 0)
 
     async def show_session(self, snapshot: SessionSnapshot) -> None:
         """分批渲染已恢复的问答和用量，长历史期间让出事件循环，无返回值。"""
@@ -208,6 +258,7 @@ class MainWindow(QWidget):
     def show_command_hint(self) -> None:
         """无参数，提示正确的本地命令格式并保留输入，无返回值。"""
         self.hint.setText("请输入 /sessions 或 /resume <会话编号>")
+        self.hint.show()
 
     def show_notice(self, text: str, *, error: bool = False, draft: str = "") -> None:
         """展示提示文字，操作失败时标出失败并按需恢复草稿，无返回值。"""

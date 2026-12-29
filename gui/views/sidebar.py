@@ -5,7 +5,7 @@ from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QModelIndex, QSize, Qt, Signal
-from PySide6.QtGui import QFont, QPainter
+from PySide6.QtGui import QFont, QPainter, QResizeEvent
 from PySide6.QtWidgets import QListWidgetItem, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QWidget
 
 from coding_agent.session.model import Session
@@ -21,11 +21,17 @@ def session_time(updated: datetime, today: date) -> str:
     if days == 0:
         return updated.strftime("%H:%M")
     if days == 1:
-        return updated.strftime("昨天 %H:%M")
-    return updated.strftime("%m/%d" if today.year == updated.year else "%Y/%m/%d")
+        return "昨天"
+    return f"{updated.month}月{updated.day}日" if today.year == updated.year else updated.strftime("%Y/%m/%d")
 
 
 class SessionRow(QStyledItemDelegate):
+    def __init__(self, parent: QWidget) -> None:
+        """按所属列表创建共享的会话行图标，无返回值。"""
+        super().__init__(parent)
+        self.chat_icon = icon("chat", "#69696c")
+        self.active_icon = icon("chat", "#de2745")
+
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
         """按视图样式和会话索引绘制当前行，优先留足时间列，长标题省略，无返回值。"""
         style = QStyleOptionViewItem(option)
@@ -34,17 +40,14 @@ class SessionRow(QStyledItemDelegate):
         style.text = ""
         style.widget.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, style, painter, style.widget)
         painter.save()
-        rect = option.rect.adjusted(27, 0, -8, 0)
+        rect = option.rect.adjusted(26, 0, -7, 0)
         selected = bool(style.state & QStyle.StateFlag.State_Selected)
         color = style.palette.highlightedText() if selected else style.palette.text()
-        if selected:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setBrush(color)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawEllipse(option.rect.left() + 10, option.rect.center().y() - 2, 6, 6)
+        symbol = self.active_icon if selected else self.chat_icon
+        symbol.paint(painter, option.rect.left() + 6, option.rect.center().y() - 6, 13, 13)
         time = index.data(TIME_ROLE)
         font = QFont(style.font)
-        font.setPixelSize(11)
+        font.setPixelSize(12)
         painter.setFont(font)
         painter.setPen(style.palette.placeholderText().color())
         painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, time)
@@ -69,12 +72,25 @@ class Sessions(QWidget):
         self.search.textChanged.connect(self.filter_sessions)
         self.project.toggled.connect(self.toggle_project)
         self.create.clicked.connect(lambda: self.project.setChecked(True))
+        self.refresh.clicked.connect(self.show_recent)
         self.toggle_project(True)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        """按侧栏尺寸省略长项目名，完整路径保留在悬浮提示，无返回值。"""
+        super().resizeEvent(event)
+        text = self.project.accessibleName()
+        label = self.name.fontMetrics().elidedText(text, Qt.TextElideMode.ElideMiddle, self.width() - 59)
+        self.name.setText(label)
+
+    def show_recent(self) -> None:
+        """无参数，配合控制器的刷新操作展开项目并回到列表顶部，无返回值。"""
+        self.project.setChecked(True)
+        self.items.scrollToTop()
 
     def toggle_project(self, expanded: bool) -> None:
         """根据展开状态同步箭头、会话和空列表提示，不改变当前会话，无返回值。"""
         direction = "down" if expanded else "right"
-        self.chevron.setPixmap(icon(direction).pixmap(13, 13))
+        self.chevron.setPixmap(icon(direction, "#151621").pixmap(12, 12))
         self.items.setVisible(expanded)
         self.empty.setVisible(expanded and bool(self.empty.text()))
 
@@ -89,7 +105,7 @@ class Sessions(QWidget):
         for session in sessions:
             title = " ".join(session.title.split()) or "新会话"
             item = QListWidgetItem(title)
-            item.setSizeHint(QSize(0, 32))
+            item.setSizeHint(QSize(0, 25))
             item.setData(Qt.ItemDataRole.UserRole, session.id)
             local = session.updated_at.astimezone()
             item.setData(TIME_ROLE, session_time(local, today))

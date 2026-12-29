@@ -13,6 +13,7 @@ from coding_agent.run_log import log_unexpected
 from coding_agent.runner import RunOptions
 from coding_agent.session import SessionError
 from coding_agent.session.manager import SessionManager
+from gui.prompts import QuickPrompt, load_prompts, save_prompts
 
 if TYPE_CHECKING:
     from gui.views.window import MainWindow
@@ -23,11 +24,13 @@ class Controller:
         """连接窗口发出的操作与会话管理器，无返回值。"""
         self.view = view
         self.manager = manager
+        self.prompt_file = manager.store.root.parent / "prompts.json"
         self.task: asyncio.Task[None] | None = None
         self.options: RunOptions | None = None
         self.pending_approval: asyncio.Future[bool] | None = None
         self.closing = False
         view.submitted.connect(self.submit)
+        view.prompts.save_requested.connect(self.request_prompt_save)
         view.create_requested.connect(self.create)
         view.refresh_requested.connect(self.refresh)
         view.resume_requested.connect(self.resume)
@@ -111,8 +114,28 @@ class Controller:
             self.view.clear_search()
             self._start(self._refresh)
 
+    def request_prompt_save(self, items: list[QuickPrompt]) -> None:
+        """把候选提示词列表交给当前事件循环保存，无返回值。"""
+        self._start(partial(self._save_prompts, items))
+
+    async def _save_prompts(self, items: list[QuickPrompt]) -> None:
+        """把列表写到本地，成功后再更新展示，失败时保留原有数据，无返回值。"""
+        try:
+            await asyncio.to_thread(save_prompts, self.prompt_file, items)
+        except (OSError, ValueError):
+            self.view.prompts.show_error("保存失败，请检查 .easycode 目录的写入权限。")
+            return
+        self.view.prompts.show_items(items)
+
     async def _refresh(self, listing: bool = False) -> None:
-        """刷新侧栏，按需在聊天区显示列表，刷新失败不会覆盖已完成的结果，无返回值。"""
+        """首次读取提示词并刷新会话，按需在聊天区列出会话，失败时保留已有回答，无返回值。"""
+        if self.view.prompts.items is None:
+            try:
+                items = await asyncio.to_thread(load_prompts, self.prompt_file)
+            except (OSError, ValueError):
+                self.view.prompts.show_error("无法读取 .easycode/prompts.json。请检查文件后刷新会话。")
+            else:
+                self.view.prompts.show_items(items)
         try:
             sessions = await self.manager.list_sessions()
         except SessionError as exc:

@@ -4,16 +4,25 @@ from datetime import datetime
 from html import escape
 
 from PySide6.QtCore import QSize
-from PySide6.QtWidgets import QListWidgetItem, QWidget
+from PySide6.QtGui import QResizeEvent
+from PySide6.QtWidgets import QListWidget, QListWidgetItem, QWidget
 
 from gui.layouts.details import setup_details, timeline_row
 from gui.styles.theme import tool_icon
+
+
+class Timeline(QListWidget):
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        """接收尺寸事件，按当前视口重排隐藏时创建的时间行，避免时间列留在屏外，无返回值。"""
+        super().resizeEvent(event)
+        self.doItemsLayout()
 
 
 class RunDetails(QWidget):
     def __init__(self) -> None:
         """无参数，初始化运行详情栏，无返回值。"""
         super().__init__(objectName="details")
+        self.timeline = Timeline(objectName="timeline")
         setup_details(self)
 
     def show_usage(self, tokens: int, budget: int, covered: int) -> None:
@@ -39,7 +48,7 @@ class RunDetails(QWidget):
         item.setSizeHint(QSize(0, 32))
         self.timeline.addItem(item)
         self.timeline.setItemWidget(item, timeline_row(action, time))
-        self.timeline.setFixedHeight(32 * min(self.timeline.count(), 5))
+        self.timeline.setFixedHeight(item.sizeHint().height() * min(self.timeline.count(), 5))
         self.timeline.show()
         self.timeline.scrollToBottom()
 

@@ -2,11 +2,11 @@
 
 import re
 
-from PySide6.QtCore import QEvent, QPoint, Qt, Signal
-from PySide6.QtGui import QKeyEvent, QResizeEvent
+from PySide6.QtCore import QEvent, QPoint, QTimer, Qt, Signal
+from PySide6.QtGui import QKeyEvent, QResizeEvent, QTextOption
 from PySide6.QtWidgets import QPlainTextEdit, QScrollArea, QWidget
 
-from gui.layouts.chat import paragraph, setup_code_block, setup_transcript, tool_group, tool_row
+from gui.layouts.chat import paragraph, question_bubble, setup_code_block, setup_transcript, tool_group, tool_row
 from gui.styles.theme import highlighted_code, icon, tool_icon
 
 
@@ -14,6 +14,47 @@ class PromptEditor(QPlainTextEdit):
     submitted = Signal()
     toggle_mode = Signal()
     page = Signal(int)
+
+    def __init__(self) -> None:
+        """无参数，启用按视口折行的草稿编辑器，保留原文中的换行，无返回值。"""
+        super().__init__()
+        self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # 合并同一次输入或拖动产生的重排，等 Qt 完成折行后再测量。
+        self._resize_timer = QTimer(self, singleShot=True)
+        self._resize_timer.timeout.connect(self._fit_height)
+        self.textChanged.connect(self._resize_timer.start)
+        self._fit_height()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        """接收视口尺寸变化，侧栏开合造成宽度改变时重新计算折行，无返回值。"""
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self._resize_timer.start()
+
+    def _fit_height(self) -> None:
+        """无参数，按实际行高扩展至六行，超出后在输入区纵向滚动，无返回值。"""
+        document = self.document()
+        layout = document.documentLayout()
+        block = document.begin()
+        remaining = 6
+        # 中英文和代码的行高可能不同，只测量前六个可见行。
+        height = 2 * document.documentMargin()
+        while block.isValid() and remaining:
+            layout.ensureBlockLayout(block)
+            lines = block.layout()
+            count = min(remaining, lines.lineCount())
+            if count:
+                last = lines.lineAt(count - 1)
+                height += last.y() + last.height()
+                remaining -= count
+            block = block.next()
+        # 刚好等于排版高度时 Qt 仍会滚动一行，给光标留出两像素余量。
+        target = max(36, round(height) + 2)
+        if self.height() != target:
+            self.setFixedHeight(target)
+        self.ensureCursorVisible()
 
     def event(self, event: QEvent) -> bool:
         """接收 Qt 事件，在输入框内截获切换键和翻页键，返回是否已处理。"""
@@ -91,9 +132,9 @@ class Transcript(QScrollArea):
     def question(self, prompt: str, *, live: bool = True) -> None:
         """按提问原文新增一轮，实时提交时滚到本轮起点，无返回值。"""
         self.group = None
-        label = paragraph(prompt, "question")
-        self.target = label if live else None
-        self.column.addWidget(label)
+        bubble = question_bubble(prompt)
+        self.target = bubble if live else None
+        self.column.addWidget(bubble)
 
     def add_tool(self, name: str, detail: str, success: bool) -> None:
         """按工具名、简短说明和状态添加可收起的回执，无返回值。"""

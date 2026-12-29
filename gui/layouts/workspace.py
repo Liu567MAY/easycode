@@ -1,4 +1,4 @@
-"""主窗口的三栏布局和输入区。"""
+"""主窗口的三栏布局、工具栏和输入区。"""
 
 from __future__ import annotations
 
@@ -6,8 +6,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
+    QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
+    QSplitter, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from gui.styles.theme import icon
@@ -17,89 +19,131 @@ if TYPE_CHECKING:
 
 
 def setup_workspace(window: MainWindow, workspace: Path, model_name: str) -> None:
-    """把工作区及模型信息和窗口提供的视图组装为三栏，无返回值。"""
+    """把工作区、模型和已有视图组装为可伸缩的三栏窗口，无返回值。"""
     window.setWindowTitle("EasyCode")
     window.resize(1280, 800)
-    window.setMinimumSize(780, 500)
-    columns = QHBoxLayout(window)
-    columns.setContentsMargins(0, 0, 0, 0)
-    columns.setSpacing(0)
-    columns.addWidget(window.sessions)
-    center = QVBoxLayout()
+    window.setMinimumSize(760, 490)
+    layout = QHBoxLayout(window)
+    layout.setContentsMargins(0, 0, 0, 0)
+    window.splitter = QSplitter(Qt.Orientation.Horizontal, objectName="columns")
+    layout.addWidget(window.splitter)
+    window.splitter.addWidget(window.sessions)
+    pane = QFrame(objectName="chatPane")
+    pane.setMinimumWidth(400)
+    center = QVBoxLayout(pane)
+    center.setContentsMargins(0, 0, 0, 0)
     center.setSpacing(0)
     center.addWidget(_header(window))
     window.pages = QStackedWidget()
     window.pages.addWidget(_welcome(window))
     window.pages.addWidget(window.chat)
     center.addWidget(window.pages, 1)
-    center.addWidget(_composer(window, workspace, model_name))
-    columns.addLayout(center, 1)
-    columns.addWidget(window.details)
+    footer = QHBoxLayout()
+    footer.addWidget(_composer(window, workspace, model_name))
+    center.addLayout(footer)
+    window.splitter.addWidget(pane)
+    window.right = QStackedWidget(objectName="rightPane")
+    window.right.setMinimumWidth(284)
+    window.right.addWidget(window.prompts)
+    window.right.addWidget(window.details)
+    window.splitter.addWidget(window.right)
+    # 窗口缩放时由聊天区吸收余量，侧栏保留用户拖出的宽度。
+    window.splitter.setHandleWidth(1)
+    window.splitter.setCollapsible(1, False)
+    window.splitter.setStretchFactor(1, 1)
+    left, right = 207, 296
+    window.splitter.setSizes([left, window.width() - left - right, right])
 
 
 def _header(window: MainWindow) -> QWidget:
-    """创建显示会话和运行详情开关的顶栏，返回所属窗口的顶栏组件。"""
+    """为传入的窗口创建并返回聊天区顶栏，应用名称由系统标题栏显示。"""
     bar = QWidget(objectName="header")
     row = QHBoxLayout(bar)
-    row.setContentsMargins(19, 10, 18, 10)
+    row.setContentsMargins(16, 0, 11, 0)
+    row.setSpacing(8)
     window.title = QLabel(textFormat=Qt.TextFormat.PlainText, objectName="title")
     window.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
     row.addWidget(window.title, 1)
-    window.toggle = QCheckBox("运行详情", checked=True)
-    window.toggle.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    window.toggle = QPushButton(icon("activity"), " 运行详情", objectName="runToggle", checkable=True)
+    window.toggle.setIconSize(QSize(14, 14))
+    window.toggle.setToolTip("查看工具调用、上下文用量和压缩状态")
+    window.prompt_button = QPushButton(icon("panel"), "", objectName="panelToggle", checkable=True, checked=True)
+    window.prompt_button.setAccessibleName("快捷提示词")
+    window.prompt_button.setIconSize(QSize(15, 15))
+    window.prompt_button.setFixedSize(25, 24)
+    window.prompt_button.setToolTip("显示或收起快捷提示词")
     row.addWidget(window.toggle)
+    row.addWidget(window.prompt_button)
     return bar
 
 
 def _welcome(window: MainWindow) -> QWidget:
-    """按所属窗口的图标创建并返回欢迎页。"""
-    page = QWidget()
+    """用所属窗口原有的像素图标构建并返回欢迎页。"""
+    page = QWidget(objectName="welcomePage")
     column = QVBoxLayout(page)
-    column.setSpacing(8)
-    column.addStretch()
+    column.setContentsMargins(0, 0, 0, 0)
+    column.setSpacing(6)
+    column.addStretch(2)
     logo = QLabel(objectName="welcomeLogo")
-    logo.setPixmap(window.windowIcon().pixmap(QSize(86, 96), window.devicePixelRatioF()))
+    logo.setPixmap(window.windowIcon().pixmap(QSize(60, 78), window.devicePixelRatioF()))
     column.addWidget(logo, 0, Qt.AlignmentFlag.AlignCenter)
     column.addWidget(QLabel("EasyCode", objectName="welcome"), 0, Qt.AlignmentFlag.AlignCenter)
-    line = QLabel("解放双手，Coding 只需一杯奶茶的时间。", objectName="muted")
+    column.addSpacing(3)
+    line = QLabel("解放双手，coding只需要一杯奶茶的时间", objectName="greeting")
     column.addWidget(line, 0, Qt.AlignmentFlag.AlignCenter)
-    column.addStretch()
+    detail = QLabel("让我帮你更高效地探索项目、解决问题、编写优质代码。", objectName="welcomeDetail")
+    column.addWidget(detail, 0, Qt.AlignmentFlag.AlignCenter)
+    column.addStretch(3)
     return page
 
 
 def _composer(window: MainWindow, workspace: Path, model_name: str) -> QWidget:
-    """按窗口、工作区路径和模型名称创建并返回输入区。"""
-    area = QWidget()
+    """为传入的窗口、工作区和模型创建带内联操作的输入区并返回。"""
+    area = QWidget(objectName="composeArea")
     column = QVBoxLayout(area)
-    column.setContentsMargins(16, 8, 16, 14)
-    column.setSpacing(7)
+    column.setContentsMargins(16, 6, 16, 11)
+    column.setSpacing(6)
+    window.hint = QLabel(objectName="hint", textFormat=Qt.TextFormat.PlainText)
+    window.hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    column.addWidget(window.hint)
     box = QFrame(objectName="composer")
+    shadow = QGraphicsDropShadowEffect(box)
+    shadow.setBlurRadius(19)
+    shadow.setOffset(0, 2)
+    shadow.setColor(QColor(0, 0, 0, 16))
+    box.setGraphicsEffect(shadow)
     layout = QVBoxLayout(box)
-    layout.setContentsMargins(13, 9, 12, 11)
-    layout.setSpacing(8)
-    window.editor.setPlaceholderText("输入任务，或使用 / 命令")
-    window.editor.setFixedHeight(51)
+    layout.setContentsMargins(8, 6, 6, 6)
+    layout.setSpacing(5)
+    window.editor.setPlaceholderText("输入任务，或使用 / 命令...")
     layout.addWidget(window.editor)
     actions = QHBoxLayout()
-    actions.setSpacing(8)
-    model = QLabel("DeepSeek Flash", objectName="chip")
-    model.setToolTip(model_name)
-    actions.addWidget(model)
-    window.folder = QPushButton(icon("folder"), "", objectName="chip")
-    label = window.folder.fontMetrics().elidedText(window.project, Qt.TextElideMode.ElideMiddle, 114)
-    window.folder.setText(label.replace("&", "&&"))
+    actions.setSpacing(5)
+    window.folder = QPushButton(icon("folder"), "", objectName="folder")
+    window.folder.setMinimumWidth(40)
+    window.folder.setIconSize(QSize(14, 14))
     window.folder.setToolTip(f"搜索此工作区的会话\n{workspace}")
+    window.folder.setAccessibleName("搜索工作区会话")
     actions.addWidget(window.folder)
-    window.mode = QPushButton(icon("lock"), "只读", objectName="mode", checkable=True)
+    window.mode = QPushButton(objectName="mode", checkable=True)
+    window.mode.setIconSize(QSize(14, 14))
     actions.addWidget(window.mode)
     actions.addStretch()
-    window.send = QPushButton(icon("arrow"), "", objectName="send")
-    window.send.setToolTip("发送  Enter")
-    window.send.setAccessibleName("发送")
+    spark = QLabel()
+    spark.setPixmap(icon("spark").pixmap(14, 14))
+    actions.addWidget(spark)
+    model = QLabel("DeepSeek Flash", objectName="model")
+    model.setToolTip(model_name)
+    actions.addWidget(model)
+    chevron = QLabel()
+    chevron.setPixmap(icon("down").pixmap(11, 11))
+    chevron.setToolTip(model_name)
+    actions.addWidget(chevron)
+    actions.addSpacing(4)
+    window.send = QPushButton(objectName="send")
+    window.send.setIconSize(QSize(15, 15))
+    window.send.setFixedSize(24, 24)
     actions.addWidget(window.send)
     layout.addLayout(actions)
     column.addWidget(box)
-    window.hint = QLabel(objectName="muted", textFormat=Qt.TextFormat.PlainText)
-    window.hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-    column.addWidget(window.hint)
     return area
