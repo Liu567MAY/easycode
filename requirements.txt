@@ -1,5 +1,5 @@
-textual==8.2.8
-textual-image==0.12.0
+PySide6==6.12.1
+qasync==0.29.1
 openai==2.54.0
 langsmith==0.14.17
 pydantic==2.14.4

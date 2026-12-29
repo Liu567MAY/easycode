@@ -16,5 +16,5 @@ class CompactTool(BaseTool[ToolArgs]):
 
     async def invoke(self, params: ToolArgs) -> str:
         """接收已校验的空参数，返回登记回执，避免在工具结果尚未配对时发起摘要请求。"""
-        self.compactor.requested = True
+        self.compactor.request_compaction()
         return "已登记压缩请求，本批工具完成后将尝试总结早期历史。"

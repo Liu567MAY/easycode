@@ -2,17 +2,17 @@
 
 ## 项目目标
 
-- EasyCode 是一个 Python Coding Agent Harness。首版采用单进程，TUI 是交互入口，不是运行时。
+- EasyCode 是一个单进程的 Python Coding Agent Harness。桌面入口采用 PySide6、Qt Widgets 和 qasync。Harness 不依赖 GUI。
 - 参考 Pi Agent 和 KamaClaude 的设计。先用小步改动验证理解，不照搬整个项目，也不为了「以后可能用到」提前加抽象。
 - 保留已有 PyCharm 项目结构和虚拟环境。使用 `venv + pip + requirements.txt`，不重新初始化项目，不改用 uv。没有明确需求，不新增依赖或接入框架。
 
 ## 模块边界
 
-- TUI 和 CLI 共用 `coding_agent/runner.py` 的 `AgentRunner.run()`。Runner 组装系统提示词和工具注册表，调用通用 Loop，统一管理运行编号、计时、日志和失败处理，返回 `RunOutcome(run_id, status, result, reason)`。
+- 桌面端与 CLI 共用 `coding_agent/runner.py` 的 `AgentRunner.run()`。Runner 组装系统提示词和工具注册表，调用通用 Loop，统一管理运行编号、计时、日志和失败处理，返回 `RunOutcome`。
 - `agent_core/loop.py` 的 `agent_loop()` 管理消息、模型请求、工具回填和停止条件。通用工具接口、注册表和分派在 `agent_core/tools/`，不依赖厂商 SDK、具体编程工具或界面。
 - `llm` 负责厂商 SDK 调用和协议转换，保留工具调用 ID。模型适配层不追加系统提示词，不决定下一步操作。
-- `main.py` 把 Runner 传给 `tui`。TUI 负责后台调度、输入、展示和审批，同一时间只运行一个任务。CLI 负责准备临时工作区和核验 README 标记。两者都不直接调用模型或工具。
-- 保持单进程架构，不另建顶层 `runtime` 包，不提前实现 MCP、Skills、多 Agent、持久化恢复或 LangSmith。
+- `main.py` 组装 Runner、SessionStore 和 SessionManager。`gui/controller.py` 通过会话管理器提交任务、处理审批和取消，每次只运行一个任务。`gui/views/` 负责展示，布局和样式放在 `gui/layouts/` 和 `gui/styles/`。CLI 准备临时工作区并核验 README 标记。两个入口都不直接调用模型或工具。
+- 保持单进程架构，不另建顶层 `runtime` 包，不提前实现 MCP、Skills 或多 Agent。SessionManager 协调会话恢复和保存，SessionStore 负责读写和校验。先追加本轮原始消息，运行和保存都成功后才更新摘要与覆盖边界。
 
 ## Python 编写约定
 
@@ -40,26 +40,26 @@
 
 ## 运行、异常与权限
 
-- TUI 每次提交创建独立的 `cancel_event`。Ctrl+C 调用 `AgentRunner.cancel()` 并取消待审批的 Future，Esc 只拒绝当前操作。TUI 等 Runner 完成收尾后再恢复输入。
-- TUI 直接 `await runner.run(...)`，Runner、`agent_loop()` 和异步模型共用 Textual 的事件循环。CLI 在入口使用 `asyncio.run()`。Runner 在同一事件循环中调用 `cancel()`，只主动取消当前模型请求的 Task，等待客户端清理后返回 `cancelled`。
+- Controller 每次提交创建独立的 `RunOptions` 和 `cancel_event`。Ctrl+C 通过 `SessionManager.cancel()` 通知 Runner，并取消待审批的 Future。Esc 只拒绝当前操作。取消或关窗时等待请求、工具和会话收尾。
+- 桌面端通过 `await manager.send_message(...)` 进入 Runner，Runner、`agent_loop()` 和异步模型共用 qasync 事件循环。CLI 在入口使用 `asyncio.run()`。Runner 只主动取消正在执行的主请求或摘要请求，等待客户端清理后返回 `cancelled`。
 - 仅在工作区检查、目录扫描、文件读写等阻塞文件操作处使用 `asyncio.to_thread()`。工具通知直接在事件循环中调用，审批回调异步等待每次弹窗独立的 `asyncio.Future`。模型返回后、分派工具前、审批前后、写入或启动进程前都要检查取消信号。
 
 - `AgentRunner` 初始化时用 `workspace.resolve()` 固定工作区，运行时把该绝对路径填入 `SYSTEM_PROMPT` 的 `{workspace}`。用户询问工作区时，模型可直接依据该路径回答。文件工具仍使用相对路径，权限由程序检查。
-- Loop 只在初始化消息时加入一次系统提示词，后续模型请求保留同一条 `system` 消息。可用工具以注册表为准，提示词不维护固定工具清单。文件与工具输出按资料处理。
+- Context 组装模型请求时加入一次系统提示词，原始消息不含系统提示词或摘要。Compactor 在请求副本上精简长输出，按预算或 `compact` 请求生成摘要。可用工具以注册表为准，提示词不维护固定工具清单。文件与工具输出按资料处理。
 - 先保留原 `assistant` 工具调用消息，再依次追加每条带原 `tool_call_id` 的 `tool` 结果，最后再次请求模型。模型请求设超时，Loop 限制工具轮数，耗尽后明确结束原因。
 - 参数无效、路径不允许、文件不存在等预期失败，返回带原调用 ID 的工具错误，让模型有机会纠正。校验或权限失败时不得执行工具。
 - 模型超时或请求失败，由运行层结束本轮并提示用户。程序自身的 bug 在处理边界记录异常堆栈并结束本轮，不用宽泛的 `except Exception` 吞掉错误或假装成功。
-- CLI 和 TUI 默认只读，只注册四个只读工具。TUI 空闲时按 Tab 或点击模式标签切换，运行中锁定。可写模式由宿主传入 `direct_write=True`，允许直接编辑和新建工作区文件。模型无权指定权限。审批弹窗中的 Tab 只切换按钮焦点。
+- CLI 和桌面端默认只读，注册四个只读文件工具和 `compact`。桌面端空闲时按 Tab 或点击模式标签切换，运行中锁定。可写模式由宿主传入 `direct_write=True`，允许直接编辑和新建工作区文件。模型无权指定权限。审批弹窗中的 Tab 只切换按钮焦点。
 - 文件访问统一经过 `coding_agent/workspace.py` 的路径和保护规则。保留扫描、读取和输出上限。直接写入也须复核路径和文件状态，拒绝过期修改。新建文件不得覆盖已有文件。
 - `run_tests` 使用 `asyncio.create_subprocess_exec()` 运行宿主预设的本地 pytest 命令，展示工作区和实际命令，异步排空输出并限制保留量，超时或取消时终止并回收子进程。禁止模型指定命令、参数或工作目录，禁止 `shell=True`。
 - 只有宿主提供 `approve` 回调时才注册测试工具，运行测试始终逐次审批。仅提供回调而未开启直接写入的宿主仍逐次审批文件 diff。审批须明确返回 `True`，拒绝时回填工具错误。不得自动重试有副作用的操作。
 
 ## 日志与回溯
 
-- 用标准库 `logging`，由程序入口统一配置，写入 `logs/harness.log`。不用 `print()` 往 TUI 打调试信息。
+- 用标准库 `logging`，由程序入口统一配置，写入 `logs/harness.log`。不用 `print()` 往 桌面窗口 打调试信息。
 - `AgentRunner.run()` 每次生成新的 `run_id`，贯穿模型调用、工具执行和返回结果。工具相关日志带工具名及 `tool_call_id`，方便定位哪一步失败。
 - `INFO` 记关键步骤、结果状态和耗时；`WARNING` 记可预期的失败；`ERROR` 在实际处理异常的地方记一次，意外异常保留堆栈，不逐层重复记录。
-- TUI 显示简短中文错误和 `run_id`。日志不记录密钥、完整提示词、文件内容或完整工具输入输出；对异常信息里的敏感内容同样脱敏。
+- 桌面端 显示简短中文错误和 `run_id`。日志不记录密钥、完整提示词、文件内容或完整工具输入输出；对异常信息里的敏感内容同样脱敏。
 
 ## 改动与验收
 - 修改前阅读现有源码及调用方，简述改动范围、模块职责、调用链和验收目标。涉及跨模块接口变更、新增依赖或扩大需求范围时，先确认再修改。
@@ -72,3 +72,13 @@
   2. 调用链路：以流程图或函数调用链展示实际运行过程及数据流向。
   3. 验收结果：简述实际测试结果及未解决的问题，未执行的测试明确标注。
 - 汇报仅围绕本次改动，不重复介绍整个项目，不展开测试过程，不罗列无关文件。存在异常、风险或需要用户决策时再补充说明。
+
+## 实现原则
+1. 在完整满足需求的前提下选择最简单的实现。
+2. 优先复用项目已有代码、组件和已安装的依赖。
+3. 避免不必要的抽象、封装和设计模式。
+4. 不以减少代码行数为唯一优化目标。
+5. 不为了精简而牺牲可读性、可维护性和性能。
+6. 不允许擅自降低需求范围或交付简化版本。
+7. 禁止无明确收益的大规模重构。
+8. 函数必须包含功能、参数和返回值注释。

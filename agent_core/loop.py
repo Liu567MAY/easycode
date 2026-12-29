@@ -30,12 +30,14 @@ async def agent_loop(
     log = logging.LoggerAdapter(logging.getLogger("easycode"), {"run_id": run_id})
     context.messages.append({"role": "user", "content": prompt})
     tools = registry.tool_schemas()
+
     # 最后一轮工具执行后，仍允许模型读到结果并给出最终回答。
     for turn in range(max_rounds + 1):
         check_cancelled(cancel_event)
         # 只有上一批结果全部回填后才会进入下一轮，同批压缩请求只处理一次。
-        messages = await compactor.auto_compact(context, tools, model, cancel_event, log)
+        messages = await compactor.prepare_request(context, tools, model, cancel_event, log)
         check_cancelled(cancel_event)
+
         start = perf_counter()
         log.info("model request=%d messages=%d", turn + 1, len(messages))
         with trace_span("llm"):
@@ -48,6 +50,7 @@ async def agent_loop(
                 if not response.get("content"):
                     raise RunError("模型没有返回可用回答")
                 return response["content"]
+
         if turn == max_rounds:
             break
         for tool_call in tool_calls:

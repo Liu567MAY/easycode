@@ -1,26 +1,26 @@
 # EasyCode
 
-EasyCode 是一个用 Python 编写的终端编程助手（Coding Agent Harness）。你可以让它在项目里找代码，沿着调用链追问，再切换到可写模式修改文件、补充测试。退出终端后，可以回到同一个工作区继续对话。
+EasyCode 是一个用 Python 编写的桌面编程助手（Coding Agent Harness）。你可以让它在项目里找代码，沿着调用链追问，再切换到可写模式修改文件、补充测试。关闭窗口后，可以回到同一个工作区继续对话。
 
-EasyCode 用 **Textual** 展示问答、工具回执和审批窗口，通过 **OpenAI Python SDK** 调用 **DeepSeek**。它默认只读，工具参数由 **Pydantic** 校验。每次运行本地 pytest 前，你都能看到将要执行的命令和工作目录。
+EasyCode 用 **PySide6 + Qt Widgets** 展示问答、工具回执和审批窗口，用 **QSS** 设置样式，借助 **qasync** 让界面与异步任务共用同一个事件循环，通过 **OpenAI Python SDK** 调用 **DeepSeek**。它默认只读，工具参数由 **Pydantic** 校验。每次运行本地 pytest 前，你都能看到将要执行的命令和工作目录。
 
 ## 快速开始
 
-以下命令以 Windows、PowerShell 7.1+ 和 Python 3.10 为例。请在交互式终端运行，例如 PyCharm 的 **Terminal**。普通 Run 输出窗口可能无法正确重绘界面。
+以下命令以 Windows、PowerShell 7.1+ 和 Python 3.10 为例。在桌面版项目根目录执行。已有独立 `.venv` 时可以直接启动，也可在 PyCharm 中选择本项目的 `.venv\Scripts\python.exe` 运行 `main.py`。
 
 ```powershell
-git clone https://github.com/Liu567MAY/easycode.git
-cd easycode
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-已有虚拟环境时可以跳过创建步骤。仓库不包含本地测试目录。安装依赖后，可以先离线检查依赖和命令行入口，无需 API Key。
+安装后先检查依赖和启动参数，这两步无需 API Key。
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip check
 .\.venv\Scripts\python.exe main.py --help
 ```
+
+仓库按 `.gitignore` 排除了本地 `tests/`。有完整测试目录时，可用 `.\.venv\Scripts\python.exe -m pytest -q` 离线验证会话、工具和 Qt 事件循环。
 
 ### 启动对话
 
@@ -31,19 +31,25 @@ $env:DEEPSEEK_API_KEY = Read-Host "DeepSeek API Key" -MaskInput
 .\.venv\Scripts\python.exe main.py
 ```
 
-默认工作区为启动目录。要让 EasyCode 操作另一个项目，请指定它的根目录。
+打开窗口和恢复历史无需密钥，提交给 DeepSeek 时才需要密钥。左栏按工作区列出会话，支持按标题或编号搜索。中栏展示提问、可收起的工具回执、回答和带行号的代码。右栏可收起，显示本轮状态、实际执行的工具、时间和运行编号。
+
+右栏展示已保存且可回放的会话用量。`SessionManager.get_usage()` 从已校验的上下文中估算可见消息的 Token 数，分母为模型输入预算。用量不含系统提示词、工具定义和未保存的本轮消息，不能用于核对接口计费。压缩状态显示有效摘要覆盖的原始消息数。
+
+默认工作区是 `main.py` 所在目录，与终端当前目录无关。使用 `--workspace` 可以指定其他目录。工作区不能位于本项目的 `.easycode/` 内。
 
 ```powershell
 .\.venv\Scripts\python.exe main.py --workspace "D:\demo"
 ```
 
+如果需要保护另一份源码，可将其绝对路径单独写一行，保存到本项目的 `.easycode/protected-workspace.txt`（UTF-8）。启动时会拒绝把该目录、其父目录或子目录作为工作区。此配置仅在本机生效，Git 会忽略它。
+
 每次提交时，EasyCode 会读取工作区根目录的 `AGENTS.md`，将项目约定和工作区路径一起放入系统提示词。同一次任务中的多次模型请求使用相同的约定，下一次提交时重新读取。文件缺失或为空时使用基础提示词，内容超过读取上限时会截断并标记。文件受保护、无法读取或不是 UTF-8 文本时，本次任务会在请求模型前停止。
 
 > 提交任务会调用 DeepSeek API 并消耗额度。即使在只读模式下，模型也会收到工作区路径和加载的 `AGENTS.md` 内容，还可能收到其他文件内容、测试输出以及当前会话的历史。请只在允许发送这些内容的项目中使用。
 
-## 在 EasyCode 自己的仓库试一次
+## 在 EasyCode 项目里试一次
 
-从仓库根目录启动，保持默认的只读模式，依次输入这两个问题。
+从项目根目录启动，保持默认的只读模式，依次输入这两个问题。
 
 > 从 main.py 开始，找出我按下回车后，用户消息经过哪些函数才会发给 DeepSeek。请给出文件路径。
 
@@ -53,7 +59,7 @@ $env:DEEPSEEK_API_KEY = Read-Host "DeepSeek API Key" -MaskInput
 
 > 阅读 coding_agent/session/manager.py，把首次提交时生成会话标题的规则补充到 README 的「会话与快捷键」一节。
 
-可写模式会直接修改文件。建议先保存手头的工作，完成后用 `git diff` 检查改动。在有本地测试的项目里，还可以让 EasyCode 运行 pytest。测试审批窗口默认选中「拒绝」，按 **Tab** 选中「允许一次」后按 **Enter**，或按 **Esc** 拒绝这次操作。
+可写模式会直接修改文件。建议先保存手头的工作，完成后用编辑器检查改动。在有本地测试的项目里，还可以让 EasyCode 运行 pytest。测试审批窗口默认选中「拒绝」，按 **Tab** 选中「允许一次」后按 **Enter**，或按 **Esc** 拒绝这次操作。
 
 ## 工具与权限
 
@@ -68,24 +74,25 @@ $env:DEEPSEEK_API_KEY = Read-Host "DeepSeek API Key" -MaskInput
 
 ## 会话与快捷键
 
-首次提交自动创建会话，顶部显示会话编号。重启后，在原工作区输入 `/sessions`，再用列表里的编号恢复对话，例如 `/resume sess-123456abcdef`。这两个命令在本地执行，不调用模型。
+首次提交自动创建会话，悬停在顶部标题可查看会话编号。重启后，点击左栏会话即可恢复，也可在原工作区输入 `/sessions`，再用列表里的编号恢复对话，例如 `/resume sess-123456abcdef`。这两个命令在本地执行，不调用模型。
 
 | 操作 | 作用 |
 | --- | --- |
-| **Enter** | 提交任务，在当前会话继续提问 |
+| **Enter** / **Shift+Enter** | 发送任务 / 在草稿中换行 |
+| **Ctrl+/** | 打开本地命令菜单 |
 | **Tab** 或点击模式标签 | 空闲时切换读写模式，保留草稿 |
 | **Ctrl+K** | 新建会话并清空草稿，原会话仍可恢复 |
 | **Ctrl+R** | 清屏，保留草稿和当前对话上下文 |
 | **PgUp / PgDn** | 翻阅问答或审批预览 |
 | **Esc** | 拒绝当前审批，模型会收到拒绝结果 |
 | **Ctrl+C** | 取消整轮任务，等待请求、工具和进程收尾 |
-| **Ctrl+Q** | 退出终端界面 |
+| **Ctrl+Q** | 等待本轮任务收尾后退出窗口 |
 
 **取消不会撤销已完成的写入。** 等待模型时，EasyCode 会取消本地请求并关闭客户端，服务端仍可能继续推理或计费。已启动的 pytest 主进程会被终止并回收。
 
 ### 本地保存了什么
 
-每个会话绑定工作区绝对路径，数据以**明文**保存在 `~/.easycode/sessions/<会话编号>/`。文件中可能含有源码和测试输出，请妥善保管。
+每个会话绑定工作区绝对路径，数据以**明文**保存在 EasyCode 项目根目录下的 `.easycode/sessions/<会话编号>/`。切换工作区时存储根目录保持固定，只列出属于当前工作区的会话。不会自动读取或迁移用户目录下的旧会话。文件中可能含有源码和测试输出，请妥善保管。
 
 - `meta.json` 保存标题、工作区、状态、时间和历次 `run_id`，以及最近一次有效摘要、已覆盖的消息数和校验值。
 - `thread.jsonl` 每次运行追加一行，保存运行编号、状态和本轮新增的消息。工具结果的 `tool_call_id` 对应原始调用的 `id`，系统提示词只在请求模型时加入。
@@ -94,7 +101,7 @@ $env:DEEPSEEK_API_KEY = Read-Host "DeepSeek API Key" -MaskInput
 
 ### 长对话如何压缩
 
-每次主请求前，EasyCode 保留最近两批工具结果，将更早的长输出缩短为最多 512 个字符。这个处理只影响发给模型的副本，终端历史和本地原始消息保持完整。
+每次主请求前，EasyCode 保留最近两批工具结果，将更早的长输出缩短为最多 512 个字符。这个处理只影响发给模型的副本，聊天历史和本地原始消息保持完整。
 
 当前模型按 100 万 Token 窗口预留 3.2 万用于输出。系统提示词、摘要、可见消息和工具定义的本地估算合计达到剩余预算的 80% 时，或模型调用 `compact` 时，EasyCode 会尝试合并旧摘要和新覆盖的对话。摘要请求不带工具，会额外消耗 API 额度。没有可压缩的历史时跳过。
 
@@ -121,35 +128,43 @@ $env:LANGSMITH_PROJECT = "EasyCode"
 
 ## 从源码看一次对话
 
+[源码调用链](EasyCode-调用链.md) 从 `main()` 开始，按文件和行号串起会话恢复、工具调用、上下文压缩与落盘顺序。
+
 ```text
-TUI → SessionManager.send_message()
+Controller.submit() → Controller._send() → SessionManager.send_message()
+       ├── Session.begin() → SessionStore.write_meta()  标记会话运行中
        ├── SessionStore.read_context() → 创建 Context，恢复原始历史、摘要和边界
        ├── AgentRunner.run()
        │    ├── 填入 Context.system_prompt，创建本轮 Compactor
        │    └── agent_loop() → 向 context.messages 追加用户消息
-       │         ├── ① Compactor.auto_compact()  每次主请求前
+       │         ├── ① Compactor.prepare_request()  每次主请求前
        │         │    ├── micro_compact() → 从 Context 取请求副本，精简旧工具输出
        │         │    └── 达到阈值或收到 compact 请求 → 按需更新摘要和边界
        │         ├── ② DeepSeek → 追加模型回复，无工具调用则结束循环
        │         └── ③ 逐个执行工具，追加结果，整批完成后回到 ①
        │              └── CompactTool.invoke() → 只标记压缩请求
-       ├── SessionStore.append_messages() → 保存本轮新增的原始消息
+       ├── SessionStore.append_run() → 保存本轮新增的原始消息
        └── SessionStore.write_meta() → 运行和消息保存均成功后才更新摘要和边界
 ```
 
-同一次提交中，Runner、Loop 和压缩器共享一个 [Context](agent_core/context.py)。Loop 只向原始 `messages` 追加消息。[Compactor](agent_core/compactor.py) 精简请求副本，[CompactTool](coding_agent/tools/builtin/compact.py) 只设置同一个压缩器的 `requested` 标记。下一次提交时，SessionStore 根据已保存的记录重新构建 Context。
+同一次提交中，Runner、Loop 和压缩器共享一个 [Context](agent_core/context.py)。Loop 只向原始 `messages` 追加消息。[Compactor](agent_core/compactor.py) 精简请求副本，[CompactTool](coding_agent/tools/builtin/compact.py) 向同一个压缩器登记请求。同一批调用只触发一次压缩尝试，成功运行的 `RunOutcome.compact_requests` 记录合法的登记次数。下一次提交时，SessionStore 根据已保存的记录重新构建 Context。
+
+`RunOptions` 只携带本轮的工具通知、审批回调、写入权限和取消信号。Runner 负责主请求与摘要请求的中止。工具返回时，Loop 会先把结果追加到原始消息，再检查取消。即使文件刚写完就收到取消指令，运行记录也能保留这次结果。
+
+`SessionManager.switch()` 读取成功后才切换当前会话并返回 `SessionSnapshot`，包含可显示的问答、跳过轮数、估算值和有效摘要边界。Controller 通过窗口信号和视图方法交互，视图分批渲染长历史。
 
 | 入口 | 关注点 |
 | --- | --- |
-| [main.py](main.py) · [tui/app.py](tui/app.py) | 组装组件，处理键盘输入、工具回执、审批和取消 |
-| [SessionManager](coding_agent/session/manager.py) · [SessionStore](coding_agent/session/store.py) | 切换会话、校验工作区归属、加载历史，运行结束后只保存本轮新增消息 |
+| [main.py](main.py) · [Controller](gui/controller.py) | 组装 Qt 和 qasync，处理提交、工具回执、一次性审批、取消和退出 |
+| [布局](gui/layouts/) · [视图](gui/views/) · [主题](gui/styles/theme.py) · [QSS](gui/styles/easycode.qss) | 布局创建和排列控件，视图展示数据并发出操作信号，主题集中管理图标、颜色和代码高亮 |
+| [SessionManager](coding_agent/session/manager.py) · [SessionStore](coding_agent/session/store.py) | 管理器控制会话切换和提交顺序，存储层校验工作区归属、读取历史、追加原始记录并原子替换元数据 |
 | [AgentRunner](coding_agent/runner.py) | 生成运行编号，组装系统提示词和工具注册表，调用 Loop，处理取消、异常和运行追踪 |
 | [Context](agent_core/context.py) | 保留原始消息，按摘要覆盖范围构建模型请求 |
 | [Compactor](agent_core/compactor.py) · [compact 工具](coding_agent/tools/builtin/compact.py) | 精简早期工具输出，按预算或模型请求更新摘要 |
 | [Agent Loop](agent_core/loop.py) · [工具分派](agent_core/tools/invocation.py) | 按顺序执行工具，把结果和调用编号交还模型 |
 | [DeepSeek 适配层](llm/deepseek.py) · [内置工具](coding_agent/tools/builtin/) | 查看模型请求格式和各个工具的具体实现 |
 
-TUI、Runner 和 Loop 共用一个事件循环，同一时间只接受一个任务。当前模型配置为 `deepseek-flash`，单次请求超时 45 秒，每次任务最多执行 40 轮工具调用。
+Qt、Runner 和 Loop 共用 qasync 事件循环，同一时间只接受一个任务。审批窗口使用 `open()` 和独立的 `asyncio.Future`，等待期间仍可处理窗口事件。Windows 上沿用异步子进程，取消与关窗均等待工具回收进程及会话收尾。当前模型配置为 `deepseek-flash`，单次请求超时 45 秒，每次任务最多执行 40 轮工具调用。
 
 ### 验证真实模型调用
 
@@ -159,4 +174,4 @@ TUI、Runner 和 Loop 共用一个事件循环，同一时间只接受一个任�
 .\.venv\Scripts\python.exe cli.py
 ```
 
-CLI 会在临时工作区写入一份带随机标记的 README，要求模型调用 `read_file`，然后核对回答中是否包含标记。它不写入 TUI 会话。排查问题时，可用终端显示的 `run_id` 在 `logs/harness.log` 中定位本次运行。
+CLI 会在临时工作区写入一份带随机标记的 README，要求模型调用 `read_file`，然后核对回答中是否包含标记。它不写入桌面会话。排查问题时，可用终端显示的 `run_id` 在 `logs/harness.log` 中定位本次运行。

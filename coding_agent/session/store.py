@@ -11,51 +11,11 @@ from tempfile import NamedTemporaryFile
 from pydantic import ValidationError
 
 from agent_core.context import Context
-from coding_agent.session.model import SESSION_ID_PATTERN, RunStatus, Session, SessionRun
+from coding_agent.session import SessionError
+from coding_agent.session.model import SESSION_ID_PATTERN, Session, SessionRun
 
 
 log = logging.LoggerAdapter(logging.getLogger("easycode"), {"run_id": "-"})
-
-
-class SessionError(Exception):
-    """可以直接展示给用户的会话错误。"""
-
-
-def _is_complete(messages: list[dict]) -> bool:
-    """只接纳从用户提问到最终回答的完整一轮，工具结果必须紧跟调用并逐个配对。"""
-    if len(messages) < 2 or messages[0].get("role") != "user" or not isinstance(messages[0].get("content"), str):
-        return False
-    index = 1
-    while index < len(messages):
-        response = messages[index]
-        index += 1
-        if response.get("role") != "assistant":
-            return False
-        calls = response.get("tool_calls")
-        if calls is None or calls == []:
-            return index == len(messages) and isinstance(response.get("content"), str) and bool(response["content"])
-        if not isinstance(calls, list) or not isinstance(response.get("content"), (str, type(None))):
-            return False
-        seen = set()
-        for call in calls:
-            if not isinstance(call, dict) or call.get("type", "function") != "function" or index >= len(messages):
-                return False
-            call_id = call.get("id")
-            function = call.get("function")
-            if not isinstance(call_id, str) or not call_id or call_id in seen:
-                return False
-            if not isinstance(function, dict) or not isinstance(function.get("name"), str):
-                return False
-            if not isinstance(function.get("arguments"), str):
-                return False
-            seen.add(call_id)
-            result = messages[index]
-            if result.get("role") != "tool" or result.get("tool_call_id") != call_id:
-                return False
-            if not isinstance(result.get("content"), str):
-                return False
-            index += 1
-    return False
 
 
 def _summary_digest(summary: str, messages: list[dict], end: int) -> str:
@@ -67,11 +27,15 @@ def _summary_digest(summary: str, messages: list[dict], end: int) -> str:
 
 
 class SessionStore:
-    def __init__(self, workspace: Path, *, root: Path | None = None):
+    def __init__(self, workspace: Path, *, root: Path) -> None:
+        """绑定工作区和宿主指定的独立存储目录，无返回值。"""
         self.workspace = workspace.resolve()
-        self.root = (root or Path.home() / ".easycode" / "sessions").expanduser().resolve()
+        self.root = root.expanduser().absolute()
+        if self.root.resolve() != self.root:
+            raise ValueError("会话根目录不能通过链接指向其他目录")
 
     def _path(self, session_id: str, name: str) -> Path:
+        """校验会话编号及文件名对应的存储位置，返回安全的文件路径。"""
         if not re.fullmatch(SESSION_ID_PATTERN, session_id):
             raise SessionError("会话编号无效")
         path = self.root / session_id / name
@@ -110,6 +74,7 @@ class SessionStore:
             temporary.unlink(missing_ok=True)
 
     def read_meta(self, session_id: str) -> Session:
+        """读取指定编号的元数据，返回归属当前工作区的会话。"""
         path = self._path(session_id, "meta.json")
         try:
             session = Session.model_validate_json(path.read_bytes())
@@ -122,6 +87,7 @@ class SessionStore:
         return session
 
     def list_sessions(self) -> list[Session]:
+        """无参数，返回本工作区可读取的会话，按更新时间降序排列。"""
         sessions = []
         for directory in self.root.glob("sess-*"):
             try:
@@ -132,6 +98,7 @@ class SessionStore:
         return sorted(sessions, key=lambda session: session.updated_at, reverse=True)
 
     def read_runs(self, session_id: str) -> Iterator[SessionRun]:
+        """按落盘顺序逐条返回指定会话的运行记录，跳过损坏的行。"""
         self.read_meta(session_id)
         path = self._path(session_id, "thread.jsonl")
         if not path.exists():
@@ -144,14 +111,13 @@ class SessionStore:
                     log.warning("session=%s invalid thread line=%d", session_id, number)
 
     def read_messages(self, session_id: str) -> list[dict]:
+        """返回指定会话中可回放的完整原始消息，不应用摘要。"""
         messages = []
         for run in self.read_runs(session_id):
-            if run.status != "success":
-                continue
-            if not _is_complete(run.messages):
+            if run.is_replayable():
+                messages.extend(run.messages)
+            elif run.status == "success":
                 log.warning("session=%s incomplete run skipped", session_id)
-                continue
-            messages.extend(run.messages)
         return messages
 
     def read_context(self, session: Session) -> Context:
@@ -166,10 +132,10 @@ class SessionStore:
             return Context(messages=messages, summary=session.summary, compacted_until=end)
         return Context(messages=messages)
 
-    def append_messages(self, session_id: str, run_id: str, status: RunStatus, messages: list[dict]) -> None:
+    def append_run(self, session_id: str, run: SessionRun) -> None:
+        """向指定会话追加一轮原始记录，必要时修复未写完的尾行，无返回值。"""
         self.read_meta(session_id)
         path = self._path(session_id, "thread.jsonl")
-        run = SessionRun(run_id=run_id, status=status, messages=messages)
         data = run.model_dump_json().encode("utf-8") + b"\n"
         with path.open("a+b") as stream:
             # 仅在末尾缺少换行时核对最后一行，保留完整记录，丢弃未写完的 JSON 片段。
