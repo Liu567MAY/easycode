@@ -24,7 +24,13 @@ class Compactor:
 
     input_budget: int
     requested: bool = False
+    request_count: int = field(default=0, init=False)
     _failed_until: int = field(default=0, init=False)
+
+    def request_compaction(self) -> None:
+        """无参数，逐次记录合法调用，同一批只触发一次压缩，无返回值。"""
+        self.requested = True
+        self.request_count += 1
 
     @staticmethod
     def estimate_tokens(messages: list[dict], tools: list[dict]) -> int:
@@ -118,35 +124,43 @@ class Compactor:
                 summary = content.strip()
         return summary
 
-    async def auto_compact(
+    def _retain_history(self, messages: list[dict], tokens: int, *, failed_until: int = 0) -> list[dict]:
+        """按输入量核对保留的请求，在可选的失败边界前跳过重试，返回原请求或报超限。"""
+        self._failed_until = max(self._failed_until, failed_until)
+        if tokens > self.input_budget:
+            raise RunError("上下文超出模型输入预算，请缩短输入或新建会话")
+        return messages
+
+    async def prepare_request(
         self, context: Context, tools: list[dict], model: Model, cancel_event: Event | None, log: logging.LoggerAdapter,
     ) -> list[dict]:
-        """按工具定义和上下文估算预算，按需调用模型，响应取消并记录结果，返回主请求消息。"""
+        """按上下文和工具预算返回主请求，按需调用模型并记录结果，取消时丢弃候选摘要。"""
         messages = self.micro_compact(context)
         tokens = self.estimate_tokens(messages, tools)
         forced = self.requested
         self.requested = False
         if not forced and tokens < self.input_budget * COMPACT_RATIO:
             return messages
+
         end = self._boundary(context, messages, tools)
-        # 每个 Run 独立创建压缩器，失败后只有新增可覆盖消息才值得再次请求摘要。
-        if end > max(context.compacted_until, self._failed_until):
-            try:
-                summary = await self._summarize(context, end, model, cancel_event)
-            except RunError:
-                log.warning("compaction failed, retaining history")
-            else:
-                # 候选上下文与原上下文共用原始列表，确认新请求可用后才同时推进摘要与边界。
-                candidate = replace(context, summary=summary, compacted_until=end)
-                compacted = self.micro_compact(candidate)
-                size = self.estimate_tokens(compacted, tools)
-                if size < tokens and size <= self.input_budget:
-                    check_cancelled(cancel_event)
-                    context.summary, context.compacted_until = summary, end
-                    log.info("compaction completed boundary=%d estimated_tokens=%d", end, size)
-                    return compacted
-                log.warning("compaction rejected before=%d after=%d budget=%d", tokens, size, self.input_budget)
-            self._failed_until = end
-        if tokens > self.input_budget:
-            raise RunError("上下文超出模型输入预算，请缩短输入或新建会话")
-        return messages
+        if end <= max(context.compacted_until, self._failed_until):
+            return self._retain_history(messages, tokens)
+
+        try:
+            summary = await self._summarize(context, end, model, cancel_event)
+        except RunError:
+            log.warning("compaction failed, retaining history")
+            return self._retain_history(messages, tokens, failed_until=end)
+
+        # 候选与原上下文共享完整消息，只有新请求确实更短且符合预算才推进边界。
+        candidate = replace(context, summary=summary, compacted_until=end)
+        compacted = self.micro_compact(candidate)
+        size = self.estimate_tokens(compacted, tools)
+        if size >= tokens or size > self.input_budget:
+            log.warning("compaction rejected before=%d after=%d budget=%d", tokens, size, self.input_budget)
+            return self._retain_history(messages, tokens, failed_until=end)
+
+        check_cancelled(cancel_event)
+        context.summary, context.compacted_until = summary, end
+        log.info("compaction completed boundary=%d estimated_tokens=%d", end, size)
+        return compacted
